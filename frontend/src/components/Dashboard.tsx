@@ -21,6 +21,76 @@ const tabs: {id:Tab; label:string}[] = [
 ];
 
 function fmt(n:any, d=2){ if(n===null||n===undefined||Number.isNaN(Number(n))) return "-"; return Number(n).toFixed(d); }
+type ImportPreviewRow = { line:number; record:any|null; errors:string[] };
+function parseCsvCells(text:string){
+  const rows:string[][]=[]; let row:string[]=[]; let field=""; let quoted=false;
+  for(let i=0;i<text.length;i++){
+    const char=text[i];
+    if(quoted){if(char==='"'&&text[i+1]==='"'){field+='"';i++;}else if(char==='"')quoted=false;else field+=char;}
+    else if(char==='"')quoted=true;
+    else if(char===","){row.push(field);field="";}
+    else if(char==="\n"||char==="\r"){if(char==="\r"&&text[i+1]==="\n")i++;row.push(field);field="";if(row.some(cell=>cell.trim()))rows.push(row);row=[];}
+    else field+=char;
+  }
+  if(quoted)throw new Error("CSV has an unterminated quoted field.");
+  row.push(field);if(row.some(cell=>cell.trim()))rows.push(row);
+  if(rows.length<2)throw new Error("CSV must contain a header and at least one round row.");
+  const headers=rows[0].map(value=>value.trim().toLowerCase());
+  const id=headers.indexOf("round_id")>=0?headers.indexOf("round_id"):headers.indexOf("external_round_id");
+  const mult=headers.indexOf("multiplier")>=0?headers.indexOf("multiplier"):headers.indexOf("crash_multiplier");
+  const time=headers.indexOf("timestamp")>=0?headers.indexOf("timestamp"):headers.indexOf("source_timestamp");
+  const status=headers.indexOf("status")>=0?headers.indexOf("status"):headers.indexOf("round_status");
+  if(id<0)throw new Error("CSV requires a round_id (or external_round_id) column.");
+  return rows.slice(1).map((cells,index)=>({line:index+2,record:{round_id:(cells[id]||"").trim(),multiplier:mult<0||(cells[mult]||"").trim()===""?null:Number((cells[mult]||"").trim()),timestamp:time>=0?(cells[time]||"").trim()||null:null,status:status>=0?(cells[status]||"").trim()||"completed":"completed"}}));
+}
+function validateImportRows(input:Array<{line:number;record:any}>):ImportPreviewRow[]{
+  if(input.length>5000)throw new Error("Import is limited to 5000 records per file.");
+  const seen=new Set<string>();
+  return input.map(({line,record})=>{
+    const errors:string[]=[];const round_id=String(record?.round_id??record?.external_round_id??"").trim();
+    if(!round_id||round_id.length>128||!/^[A-Za-z0-9._:-]+$/.test(round_id))errors.push("round_id must be 1–128 letters, digits, dot, underscore, colon, or hyphen");
+    const status=String(record?.status??record?.round_status??"completed").trim().toLowerCase();
+    if(!["bet","run","end","completed","unknown"].includes(status))errors.push("unsupported status");
+    const rawMultiplier=record?.multiplier??record?.crash_multiplier;
+    const multiplier=rawMultiplier===null||rawMultiplier===""||rawMultiplier===undefined?null:Number(rawMultiplier);
+    if(multiplier!==null&&(!Number.isFinite(multiplier)||multiplier<1||multiplier>1000000))errors.push("multiplier must be between 1 and 1,000,000");
+    if((status==="completed"||status==="end")&&multiplier===null)errors.push("multiplier required for completed/end status");
+    let timestamp:string|null=null;
+    const rawTimestamp=record?.timestamp??record?.source_timestamp;
+    if(rawTimestamp!==null&&rawTimestamp!==undefined&&String(rawTimestamp).trim()!==""){
+      const raw=String(rawTimestamp).trim();const parsed=new Date(raw);
+      const dateOnly=/^\d{4}-\d{2}-\d{2}$/.test(raw);
+      if(!/^\d{4}-\d{2}-\d{2}(?:T.*)?$/.test(raw)||Number.isNaN(parsed.getTime())||(dateOnly&&parsed.toISOString().slice(0,10)!==raw))errors.push("timestamp must be a valid ISO date or datetime");
+      else if(parsed.getTime()>Date.now())errors.push("timestamp cannot be in the future");
+      else timestamp=parsed.toISOString();
+    }
+    if(round_id&&seen.has(round_id))errors.push("duplicate round_id in this file");
+    if(round_id)seen.add(round_id);
+    const {source: _source, ...safeRecord}=record??{};
+    const normalized={...safeRecord,round_id,multiplier,status,timestamp,source:"historical_import"};
+    return {line,record:errors.length?null:normalized,errors};
+  });
+}
+function parseRoundImport(text:string,fileName:string):ImportPreviewRow[]{
+  if(fileName.toLowerCase().endsWith(".json")){
+    const value=JSON.parse(text);
+    if(!Array.isArray(value))throw new Error("JSON import must be an array of round objects.");
+    return validateImportRows(value.map((record,index)=>({line:index+1,record})));
+  }
+  const csv=parseCsvCells(text.replace(/^\uFEFF/,""));
+  return validateImportRows(csv);
+}
+function capSimulationToRisk(current:any, risk:any){
+  return {
+    ...current,
+    base_stake:Math.min(Number(current.base_stake)||1, Number(risk.max_stake)||1),
+    stop_loss:Math.min(Number(current.stop_loss)||1, Number(risk.max_session_loss)||1),
+    max_rounds:Math.min(Number(current.max_rounds)||1, Number(risk.max_rounds_per_session)||1),
+    max_session_minutes:Math.min(Number(current.max_session_minutes)||1, Number(risk.max_session_minutes)||1),
+    max_exposure:Math.min(Number(current.max_exposure)||1, Number(risk.max_session_exposure)||1),
+    max_consecutive_losses:Math.min(Number(current.max_consecutive_losses)||1, Number(risk.max_consecutive_losses)||1),
+  };
+}
 
 export default function Dashboard(){
   const [tab,setTab]=useState<Tab>("overview");
@@ -40,6 +110,10 @@ export default function Dashboard(){
   const [historyRows,setHistoryRows]=useState<any[]>([]);
   const [historyTotal,setHistoryTotal]=useState(0);
   const [historyLoading,setHistoryLoading]=useState(false);
+  const [importBusy,setImportBusy]=useState(false);
+  const [importNotice,setImportNotice]=useState("");
+  const [importPreview,setImportPreview]=useState<ImportPreviewRow[]>([]);
+  const [importFileName,setImportFileName]=useState("");
   const [dist,setDist]=useState<any>(null);
   const [logs,setLogs]=useState<any[]>([]);
   const [error,setError]=useState<string>("");
@@ -68,20 +142,12 @@ export default function Dashboard(){
   const [fairnessResult,setFairnessResult]=useState<any>(null);
   const [fairnessRecords,setFairnessRecords]=useState<any[]>([]);
 
-  // import
-  const [importSource,setImportSource]=useState("historical_import");
-  const [importFile,setImportFile]=useState<File|null>(null);
-  const [importText,setImportText]=useState("");
-  const [importResult,setImportResult]=useState<any>(null);
-  const [importBusy,setImportBusy]=useState(false);
-  const [importSchema,setImportSchema]=useState<any>(null);
-
   // simulation form
   const [sim,setSim]=useState<any>({
     name:"conservative-fixed", base_stake:1, cashout_target:1.5, use_variable_cashout:false,
-    variable_cashout_low:1.3, variable_cashout_high:2.0, stop_loss:50, stop_win:50, max_rounds:200,
-    max_session_minutes:60, max_exposure:500, max_consecutive_losses:10, cooldown_after_loss:0,
-    martingale_multiplier:1.0, reset_stake_on_win:true, round_count:200, source:"stored", source_filter:"historical_import", starting_bankroll:1000, seed:42
+    variable_cashout_low:1.3, variable_cashout_high:2.0, stop_loss:25, stop_win:50, max_rounds:100,
+    max_session_minutes:60, max_exposure:100, max_consecutive_losses:5, cooldown_after_loss:0,
+    martingale_multiplier:1.0, reset_stake_on_win:true, round_count:200, source:"stored", starting_bankroll:1000, seed:42
   });
   const [simResult,setSimResult]=useState<any>(null);
   const [sessions,setSessions]=useState<any[]>([]);
@@ -120,7 +186,10 @@ export default function Dashboard(){
       if(d.status==="fulfilled") setDist(d.value);
       if(fr.status==="fulfilled") setFairnessRecords(fr.value);
       if(sess.status==="fulfilled") setSessions(sess.value);
-      if(st.status==="fulfilled") setSettings(st.value);
+      if(st.status==="fulfilled"){
+        setSettings(st.value);
+        setSim((current:any)=>capSimulationToRisk(current,st.value));
+      }
       if(failures.length) setError(failures.join(" · "));
       await refreshSession();
     }finally{ setLoading(false); }
@@ -174,15 +243,9 @@ export default function Dashboard(){
         .on("postgres_changes", { event: "*", schema: "public", table: "rounds" }, () => {
           api.rounds(100).then(setRounds).catch((problem)=>reportError("Realtime round refresh",problem));
           api.analytics().then(setOverview).catch((problem)=>reportError("Realtime analytics refresh",problem));
-          api.distribution().then(setDist).catch((problem)=>reportError("Realtime distribution refresh",problem));
-          // refresh current history page when visible
-          setHistoryPage((p)=>p);
         })
         .on("postgres_changes", { event: "*", schema: "public", table: "simulation_sessions" }, () => {
           api.sessions().then(setSessions).catch((problem)=>reportError("Realtime session refresh",problem));
-        })
-        .on("postgres_changes", { event: "*", schema: "public", table: "fairness_records" }, () => {
-          api.fairnessRecords().then(setFairnessRecords).catch((problem)=>reportError("Realtime fairness refresh",problem));
         })
         .subscribe((status) => { if (!disposed) setRealtimeStatus(status.toLowerCase()); });
     } catch (problem) { queueMicrotask(() => { if (!disposed) { setRealtimeStatus("unavailable"); reportError("Realtime",problem); } }); }
@@ -257,37 +320,27 @@ export default function Dashboard(){
     }catch(err:any){ setError(err.message); }
   }
 
-  async function loadImportSchema(){
-    try{ setImportSchema(await api.importSchema()); }catch(err:any){ reportError("Import schema", err); }
+  async function prepareHistoricalImport(file:File|null){
+    if(!file)return;
+    setImportNotice("");setError("");setImportFileName(file.name);
+    try{if(file.size>10*1024*1024)throw new Error("File is larger than the 10 MB preview limit.");setImportPreview(parseRoundImport(await file.text(),file.name));}
+    catch(problem:any){setImportPreview([]);setError(`Historical import preview: ${problem.message||String(problem)}`);}
   }
 
-  async function submitImport(e:any){
-    e.preventDefault(); setError(""); setImportResult(null);
-    if(!authed){ setError("Sign in with an admin account before importing rounds."); return; }
-    setImportBusy(true);
+  async function importHistoricalPreview(){
+    const valid=importPreview.filter(row=>row.record).map(row=>row.record);
+    if(!valid.length){setError("Historical import: no valid records to submit.");return;}
+    setImportBusy(true);setImportNotice("");setError("");
     try{
-      let result:any;
-      if(importFile){
-        result = await api.importRoundsFile(importFile, importSource);
-      } else {
-        const text = importText.trim();
-        if(!text) throw new Error("Paste JSON/CSV content or choose a file.");
-        let rows:any;
-        if(text.startsWith("{") || text.startsWith("[")){
-          rows = JSON.parse(text);
-          if(Array.isArray(rows)) result = await api.importRounds(rows.map((r:any)=> ({...r, source: r.source || importSource})));
-          else if(Array.isArray(rows.rounds)) result = await api.importRounds(rows.rounds.map((r:any)=> ({...r, source: r.source || importSource})));
-          else throw new Error("JSON must be an array of rounds or an object with a rounds array.");
-        } else {
-          // CSV text -> file-like upload path via blob
-          const blob = new File([text], "rounds.csv", {type:"text/csv"});
-          result = await api.importRoundsFile(blob, importSource);
-        }
-      }
-      setImportResult(result);
-      await refreshAll();
-    }catch(err:any){ setError(err.message); }
-    finally{ setImportBusy(false); }
+      const result=await api.importRounds(valid);
+      const imported=Number(result.created??result.imported??0);
+      const duplicates=Number(result.duplicates??result.updated_or_duplicates??0);
+      const rejected=importPreview.filter(row=>!row.record).length+Number(result.rejected??0);
+      const rowErrors=Array.isArray(result.errors)?` ${result.errors.length} server-reported row error(s).`:"";
+      setImportNotice(`Historical import complete: ${imported} imported, ${duplicates} duplicates, ${rejected} rejected.${rowErrors} Source: historical_import.`);
+      setImportPreview([]);setImportFileName("");await refreshAll();
+    }catch(problem:any){setError(`Historical import: ${problem.message||String(problem)}`);}
+    finally{setImportBusy(false);}
   }
 
   async function runSimulation(e:any){
@@ -302,12 +355,8 @@ export default function Dashboard(){
           max_consecutive_losses:Number(sim.max_consecutive_losses), cooldown_after_loss:Number(sim.cooldown_after_loss),
           martingale_multiplier:Number(sim.martingale_multiplier), reset_stake_on_win: !!sim.reset_stake_on_win,
         },
-        round_count: Number(sim.round_count),
-        source: sim.source,
-        source_filter: sim.source==="stored" ? (sim.source_filter || null) : null,
-        starting_bankroll: Number(sim.starting_bankroll),
-        seed: sim.seed===""?null:Number(sim.seed),
-        save_session: true
+        round_count: Number(sim.round_count), source: sim.source, starting_bankroll: Number(sim.starting_bankroll),
+        seed: sim.seed===""?null:Number(sim.seed), save_session: true
       };
       const r = await api.simulate(payload); setSimResult(r); setSessions(await api.sessions());
     }catch(err:any){ setError(err.message); }
@@ -317,18 +366,18 @@ export default function Dashboard(){
     e.preventDefault(); setError("");
     try{
       const payload = {
-        monitor_source: settings.monitor_source,
         max_stake:Number(settings.max_stake), max_session_exposure:Number(settings.max_session_exposure),
         max_session_loss:Number(settings.max_session_loss), max_daily_loss:Number(settings.max_daily_loss),
         max_consecutive_losses:Number(settings.max_consecutive_losses), max_rounds_per_session:Number(settings.max_rounds_per_session),
         max_session_minutes:Number(settings.max_session_minutes),
       };
-      const r = await api.updateSettings(payload); setSettings(r);
+      const r = await api.updateSettings(payload); setSettings(r); setSim((current:any)=>capSimulationToRisk(current,r));
     }catch(err:any){ setError(err.message); }
   }
 
   const chartData = useMemo(()=> (rounds||[]).slice().reverse().map((r:any,i:number)=>({ idx:i+1, round:r.round_id, multiplier:r.multiplier||0 })),[rounds]);
   const distData = useMemo(()=> (dist?.buckets||[]),[dist]);
+  const importPreviewRows = useMemo(()=>importPreview.filter((row,index)=>index<100||!row.record),[importPreview]);
   const currentTitle = tabs.find((item)=>item.id===tab)?.label ?? "Overview";
   const databaseStatus = (health?.checks as any)?.database?.status ?? "unknown";
   const readyStatus = health?.readiness ?? "unknown";
@@ -418,47 +467,7 @@ export default function Dashboard(){
 
         {tab==="history" && (
           <section className="card history-panel">
-            <div className="history-heading"><div><h3 className="font-semibold">Round History</h3><p>Filter stored observations by provenance, multiplier and date. Values reflect recorded data only.</p></div><button className="btn-muted" type="button" onClick={()=>downloadRoundCsv(historyRows)} disabled={!historyRows.length}>Export current page CSV</button></div>
-
-            <div className="card" style={{marginBottom:12}}>
-              <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
-                <div>
-                  <h4 className="font-semibold">Import genuine historical rounds</h4>
-                  <p className="text-xs text-slate-400">Admin-only. Upload CSV/JSON or paste JSON. Duplicates are skipped; invalid rows are reported. No synthetic data is generated.</p>
-                </div>
-                <button className="btn-muted" type="button" onClick={()=>void loadImportSchema()}>View import schema</button>
-              </div>
-              {!authed && <div className="text-xs text-amber-300 mb-3">Sign in with an admin Supabase account to import records.</div>}
-              <form onSubmit={submitImport} className="grid md:grid-cols-2 gap-3">
-                <Field label="Source label">
-                  <select className="input" value={importSource} onChange={e=>setImportSource(e.target.value)}>
-                    <option value="historical_import">historical_import</option>
-                    <option value="authorized_live">authorized_live</option>
-                    <option value="unknown">unknown</option>
-                  </select>
-                </Field>
-                <Field label="CSV/JSON file">
-                  <input className="input" type="file" accept=".csv,.json,application/json,text/csv" onChange={e=>setImportFile(e.target.files?.[0]||null)} />
-                </Field>
-                <label className="block md:col-span-2">
-                  <span className="label">Or paste JSON / CSV</span>
-                  <textarea className="input" style={{minHeight:120, fontFamily:"ui-monospace, SFMono-Regular, monospace"}} value={importText} onChange={e=>setImportText(e.target.value)} placeholder='[{"round_id":"123","multiplier":1.87,"timestamp":"2026-01-01T00:00:00Z"}]' />
-                </label>
-                <div className="md:col-span-2 flex items-center gap-3 flex-wrap">
-                  <button className="btn" type="submit" disabled={importBusy || !authed}>{importBusy?"Importing…":"Import rounds"}</button>
-                  <span className="text-xs text-slate-400">Required: round_id. Recommended: multiplier, timestamp.</span>
-                </div>
-              </form>
-              {importResult && (
-                <div className="mt-3 text-sm space-y-2">
-                  <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
-                    <KV k="Received" v={importResult.received}/><KV k="Imported" v={importResult.imported}/><KV k="Duplicates" v={importResult.duplicates}/><KV k="Rejected" v={importResult.rejected}/><KV k="Processed" v={`${importResult.progress?.processed ?? importResult.received}/${importResult.progress?.total ?? importResult.received}`}/>
-                  </div>
-                  {Array.isArray(importResult.errors) && importResult.errors.length>0 && <pre className="text-xs bg-slate-950 p-3 rounded-lg overflow-auto max-h-40">{JSON.stringify(importResult.errors.slice(0,20), null, 2)}</pre>}
-                </div>
-              )}
-              {importSchema && <pre className="mt-3 text-xs bg-slate-950 p-3 rounded-lg overflow-auto max-h-56">{JSON.stringify(importSchema, null, 2)}</pre>}
-            </div>
+            <div className="history-heading"><div><h3 className="font-semibold">Round History</h3><p>Filter stored observations by provenance, multiplier and date. Values reflect recorded data only.</p></div><div className="flex flex-wrap gap-2"><label className="btn-muted cursor-pointer">{importBusy?"Importing…":"Choose CSV / JSON"}<input className="sr-only" type="file" accept=".csv,.json,text/csv,application/json" disabled={importBusy} onChange={(event)=>{void prepareHistoricalImport(event.target.files?.[0]??null);event.currentTarget.value="";}} /></label><button className="btn-muted" type="button" onClick={()=>downloadRoundCsv(historyRows)} disabled={!historyRows.length}>Export current page CSV</button></div></div>{importNotice&&<p role="status" className="text-xs text-emerald-300 mt-2">{importNotice}</p>}<p className="text-xs text-slate-400 mt-2">CSV or JSON preview validates rows before submission. Import is restricted to authorized operator accounts; provenance is always historical_import.</p>{importPreview.length>0&&<section className="mt-4 rounded-xl border border-slate-700 bg-slate-950/40 p-3" aria-label="Historical import preview"><div className="flex flex-wrap items-center justify-between gap-3"><div><h4 className="font-semibold">Preview · {importFileName}</h4><p className="text-xs text-slate-400">{importPreview.filter(row=>row.record).length} valid · {importPreview.filter(row=>!row.record).length} rejected before submission</p></div><div className="flex gap-2"><button className="btn-muted" type="button" disabled={importBusy} onClick={()=>{setImportPreview([]);setImportFileName("");}}>Cancel</button><button className="btn" type="button" disabled={importBusy||!importPreview.some(row=>row.record)} onClick={()=>void importHistoricalPreview()}>{importBusy?"Submitting batch…":"Import valid rows"}</button></div></div>{importBusy&&<p role="status" className="mt-2 text-xs text-amber-200">Submitting one authenticated batch; waiting for server persistence and duplicate counts…</p>}<div className="mt-3 max-h-72 overflow-auto"><table className="table"><thead><tr><th>File row</th><th>Round ID</th><th>Multiplier</th><th>Status</th><th>Validation</th></tr></thead><tbody>{importPreviewRows.map((row,index)=><tr key={`${row.line}-${index}`}><td>{row.line}</td><td>{row.record?.round_id??"—"}</td><td>{row.record?.multiplier??"—"}</td><td>{row.record?.status??"—"}</td><td className={row.errors.length?"text-rose-300":"text-emerald-300"}>{row.errors.join("; ")||"Ready"}</td></tr>)}</tbody></table>{importPreviewRows.length<importPreview.length&&<p className="p-2 text-xs text-slate-400">Showing first 100 valid rows and every rejected row. All {importPreview.length} rows are validated before submission.</p>}</div></section>}
             <div className="history-filters">
               <Field label="Search round ID"><input className="input" value={historySearch} onChange={(event)=>{setHistorySearch(event.target.value);setHistoryPage(0);}} placeholder="Search round identifier" /></Field>
               <Field label="Source"><select className="input" value={historySource} onChange={(event)=>{setHistorySource(event.target.value);setHistoryPage(0);}}><option value="">All sources</option><option value="imported">Imported</option><option value="historical_import">Historical import</option><option value="authorized_live">Authorized live</option><option value="simulated">Simulated</option><option value="simulation">Simulation</option></select></Field>
@@ -542,17 +551,8 @@ export default function Dashboard(){
                 <Field label="Strategy name"><input className="input" value={sim.name} onChange={e=>setSim({...sim,name:e.target.value})}/></Field>
                 <Field label="Data source">
                   <select className="input" value={sim.source} onChange={e=>setSim({...sim,source:e.target.value})}>
-                    <option value="stored">stored imported/authorized rounds</option>
-                    <option value="provided">provided multiplier list (manual)</option>
-                  </select>
-                </Field>
-                <Field label="Stored source filter">
-                  <select className="input" value={sim.source_filter||""} onChange={e=>setSim({...sim,source_filter:e.target.value})} disabled={sim.source!=="stored"}>
-                    <option value="">all stored sources</option>
-                    <option value="historical_import">historical_import</option>
-                    <option value="authorized_live">authorized_live</option>
-                    <option value="simulation">simulation (labeled)</option>
-                    <option value="unknown">unknown</option>
+                    <option value="stored">stored rounds</option>
+                    <option value="generated">generated simulated</option>
                   </select>
                 </Field>
                 <Field label="Base stake"><input type="number" step="0.01" className="input" value={sim.base_stake} onChange={e=>setSim({...sim,base_stake:e.target.value})}/></Field>
@@ -588,6 +588,10 @@ export default function Dashboard(){
                     <KV k="Stop reason" v={simResult.summary.stop_reason} />
                   </div>
                   <div className="text-xs text-slate-300 bg-slate-950 p-3 rounded-lg whitespace-pre-wrap">{simResult.summary.disclaimer}</div>
+                  <div className="rounded-lg border border-slate-700 bg-slate-950/60 p-3 text-xs text-slate-300">
+                    <strong className="block mb-1">Data provenance and assumptions</strong>
+                    {(simResult.summary.assumptions||[]).map((assumption:string,index:number)=><div key={index}>• {assumption}</div>)}
+                  </div>
                   <div className="h-56">
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart data={(simResult.bets||[]).map((b:any,i:number)=>({i:i+1, bankroll:b.bankroll_after}))}>
@@ -603,8 +607,8 @@ export default function Dashboard(){
             <div className="card lg:col-span-2">
               <h3 className="font-semibold mb-2">Saved Sessions</h3>
               <div className="overflow-auto">
-                <table className="table"><thead><tr><th>ID</th><th>Strategy</th><th>Rounds</th><th>Net</th><th>ROI%</th><th>Stop reason</th><th>Created</th></tr></thead>
-                <tbody>{sessions.map((s:any)=>(<tr key={s.id}><td>{s.id}</td><td>{s.strategy_name}</td><td>{s.rounds_simulated}</td><td>{fmt(s.summary?.net_result)}</td><td>{fmt(s.summary?.roi_percent)}</td><td className="text-xs">{s.stop_reason}</td><td className="text-xs text-slate-400">{s.created_at}</td></tr>))}</tbody></table>
+                <table className="table"><thead><tr><th>ID</th><th>Strategy</th><th>Rounds</th><th>Source</th><th>Net</th><th>ROI%</th><th>Stop reason</th><th>Created</th></tr></thead>
+                <tbody>{sessions.map((s:any)=>(<tr key={s.id}><td>{s.id}</td><td>{s.strategy_name}</td><td>{s.rounds_simulated}</td><td className="text-xs" title={s.source_note||""}>{s.source||"-"}</td><td>{fmt(s.summary?.net_result)}</td><td>{fmt(s.summary?.roi_percent)}</td><td className="text-xs">{s.stop_reason}</td><td className="text-xs text-slate-400">{s.created_at}</td></tr>))}</tbody></table>
               </div>
             </div>
           </div>
@@ -673,13 +677,11 @@ export default function Dashboard(){
               <h3 className="font-semibold mb-2">Runtime Settings</h3>
               {!settings ? <div className="text-slate-400 text-sm">Loading...</div> : (
                 <form onSubmit={saveSettings} className="grid grid-cols-2 gap-3">
-                  <Field label="Monitor source">
-                    <select className="input" value={settings.monitor_source} onChange={e=>setSettings({...settings,monitor_source:e.target.value})}>
-                      <option value="simulated">simulated</option>
-                      <option value="import">import</option>
-                      <option value="authorized_api">authorized_api (guarded)</option>
-                    </select>
-                  </Field>
+                  <div className="col-span-2 rounded-lg border border-slate-700 bg-slate-950/60 p-3">
+                    <div className="label">Monitor source · deployment managed</div>
+                    <div className="text-sm text-slate-100">{settings.monitor_source || "not configured"}</div>
+                    <p className="mt-1 text-xs text-slate-400">Changing this setting here cannot start a worker or connect a data source. No live adapter is configured in production.</p>
+                  </div>
                   <Field label="Max stake"><input className="input" type="number" value={settings.max_stake} onChange={e=>setSettings({...settings,max_stake:e.target.value})}/></Field>
                   <Field label="Max session exposure"><input className="input" type="number" value={settings.max_session_exposure} onChange={e=>setSettings({...settings,max_session_exposure:e.target.value})}/></Field>
                   <Field label="Max session loss"><input className="input" type="number" value={settings.max_session_loss} onChange={e=>setSettings({...settings,max_session_loss:e.target.value})}/></Field>

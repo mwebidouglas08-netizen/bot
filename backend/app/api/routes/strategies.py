@@ -1,39 +1,36 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import json
-from decimal import Decimal, ROUND_DOWN
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timezone
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-from ...config import get_settings
 from ...database import get_db
-from ...models.models import SimulationSession, SimulationBet, PerformanceReport, AuditLog
-from ...schemas.common import SimulationRequest, SimulationResponse, SimulationSummary, SimulationBetOut
-from ...security.auth import require_admin
-from ...services.round_schema import resolve_round_read_columns
-from ...services.strategy_engine import simulate_strategy
+from ...models.models import AuditLog, PerformanceReport, Round, SimulationBet, SimulationSession
+from ...schemas.common import SimulationBetOut, SimulationRequest, SimulationResponse, SimulationSummary
+from ...security.auth import get_authenticated_user_context, get_current_user
+from ...services.supabase_client import SupabaseUserClient
+from ...services.user_risk_settings import get_user_risk_settings
 from ...services.risk_manager import RiskLimits
+from ...services.round_schema import resolve_round_read_columns
+from ...services.strategy_engine import generate_random_rounds, simulate_strategy
 
 router = APIRouter()
 
 
-def _q(value: Any) -> Decimal:
-    return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-
-
-def _risk_limits() -> RiskLimits:
-    s = get_settings()
+def _risk_limits(user: dict) -> RiskLimits:
+    values = get_user_risk_settings(user)
     return RiskLimits(
-        max_stake=s.max_stake,
-        max_session_exposure=s.max_session_exposure,
-        max_session_loss=s.max_session_loss,
-        max_daily_loss=s.max_daily_loss,
-        max_consecutive_losses=s.max_consecutive_losses,
-        max_rounds_per_session=s.max_rounds_per_session,
-        max_session_minutes=s.max_session_minutes,
+        max_stake=values["max_stake"],
+        max_session_exposure=values["max_session_exposure"],
+        max_session_loss=values["max_session_loss"],
+        max_daily_loss=values["max_daily_loss"],
+        max_consecutive_losses=values["max_consecutive_losses"],
+        max_rounds_per_session=values["max_rounds_per_session"],
+        max_session_minutes=values["max_session_minutes"],
     )
 
 
@@ -41,30 +38,21 @@ def _table_columns(db: Session, table: str) -> set[str]:
     return {column["name"] for column in inspect(db.get_bind()).get_columns(table)}
 
 
-def _load_stored_rounds(db: Session, limit: int, source_filter: Optional[str]) -> list[dict[str, Any]]:
-    columns = resolve_round_read_columns(db)
-    params: dict[str, Any] = {"limit": limit}
-    where = [f"{columns.multiplier} IS NOT NULL"]
-    if source_filter:
-        where.append(f"{columns.source} = :source")
-        params["source"] = source_filter
-    rows = db.execute(
-        text(
-            f"""
-            SELECT CAST(id AS TEXT) AS id,
-                   {columns.round_id} AS round_id,
-                   {columns.multiplier} AS multiplier,
-                   {columns.timestamp} AS timestamp,
-                   {columns.source} AS source
-            FROM rounds
-            WHERE {' AND '.join(where)}
-            ORDER BY {columns.timestamp} ASC NULLS LAST, id ASC
-            LIMIT :limit
-            """
-        ),
-        params,
-    ).mappings().all()
-    return [dict(row) for row in rows]
+def _is_supabase_schema(db: Session) -> bool:
+    columns = _table_columns(db, "simulation_sessions")
+    return {"user_id", "net_result", "metadata"}.issubset(columns)
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            parsed = json.loads(value)
+            return parsed if isinstance(parsed, dict) else {}
+        except ValueError:
+            return {}
+    return {}
 
 
 @router.get("/strategies/presets")
@@ -77,34 +65,41 @@ def presets():
 
 
 @router.post("/strategies/simulate", response_model=SimulationResponse)
-def simulate(payload: SimulationRequest, db: Session = Depends(get_db), user: dict = Depends(require_admin)):
-    limits = _risk_limits()
-
-    multipliers: list[float] = []
-    source_note = None
-    dataset = {"source": payload.source, "round_count_requested": payload.round_count, "source_filter": payload.source_filter}
+def simulate(payload: SimulationRequest, db: Session = Depends(get_db), user: dict = Depends(get_authenticated_user_context)):
+    limits = _risk_limits(user)
+    stored_rounds: list[dict[str, Any]] = []
     if payload.source == "provided":
         if not payload.rounds:
             raise HTTPException(status_code=400, detail="rounds are required when source='provided'")
-        multipliers = [float(x) for x in payload.rounds]
-        source_note = f"Used {len(multipliers)} caller-provided historical multipliers."
-        dataset["row_count"] = len(multipliers)
+        multipliers = [float(value) for value in payload.rounds]
+        source_note = "Used caller-provided multiplier sequence; it is not represented as operator-verified history."
     elif payload.source == "stored":
-        rows = _load_stored_rounds(db, payload.round_count, payload.source_filter)
-        multipliers = [float(row["multiplier"]) for row in rows if row["multiplier"] is not None]
-        if not multipliers:
-            raise HTTPException(status_code=400, detail="No stored historical rounds are available for simulation. Import genuine historical rounds first.")
-        source_note = f"Used {len(multipliers)} stored rounds from database" + (f" (source={payload.source_filter})" if payload.source_filter else "") + "."
-        dataset.update({
-            "row_count": len(multipliers),
-            "first_round_id": rows[0]["round_id"] if rows else None,
-            "last_round_id": rows[-1]["round_id"] if rows else None,
-            "first_timestamp": rows[0]["timestamp"].isoformat() if rows and hasattr(rows[0]["timestamp"], "isoformat") else rows[0]["timestamp"] if rows else None,
-            "last_timestamp": rows[-1]["timestamp"].isoformat() if rows and hasattr(rows[-1]["timestamp"], "isoformat") else rows[-1]["timestamp"] if rows else None,
-            "round_ids_hash": __import__("hashlib").sha256(",".join(str(r["round_id"]) for r in rows).encode()).hexdigest(),
-        })
+        columns = resolve_round_read_columns(db)
+        stored_rounds = [dict(row) for row in db.execute(
+            text(
+                f"""
+                SELECT CAST(id AS TEXT) AS id,
+                       {columns.round_id} AS round_id,
+                       {columns.multiplier} AS multiplier,
+                       {columns.timestamp} AS timestamp,
+                       {columns.source} AS source
+                FROM rounds
+                WHERE {columns.multiplier} IS NOT NULL
+                ORDER BY {columns.timestamp} ASC NULLS FIRST, id ASC
+                LIMIT :limit
+                """
+            ),
+            {"limit": payload.round_count},
+        ).mappings().all()]
+        if not stored_rounds:
+            raise HTTPException(status_code=409, detail="No historical rounds with multipliers are available. Import or ingest historical data, or explicitly choose generated simulation data.")
+        multipliers = [float(row["multiplier"]) for row in stored_rounds]
+        source_note = f"Used {len(multipliers)} stored rounds from the database; source provenance is preserved per round."
+    elif payload.source == "generated":
+        multipliers = generate_random_rounds(payload.round_count, seed=payload.seed)
+        source_note = "Used reproducible generated simulated rounds; these are synthetic and are not operator data."
     else:
-        raise HTTPException(status_code=400, detail="Invalid source. Use 'stored' or 'provided'.")
+        raise HTTPException(status_code=400, detail="Invalid source")
 
     result = simulate_strategy(
         multipliers=multipliers,
@@ -112,68 +107,77 @@ def simulate(payload: SimulationRequest, db: Session = Depends(get_db), user: di
         risk_limits=limits,
         starting_bankroll=payload.starting_bankroll,
         assumption_note=source_note,
+        round_ids=[str(row["round_id"]) for row in stored_rounds] if stored_rounds else None,
     )
-    result["summary"]["dataset"] = dataset
 
-    session_id = None
+    session_id: str | int | None = None
     if payload.save_session:
-        summary = result["summary"]
-        session_columns = _table_columns(db, "simulation_sessions")
-        if "net_result" in session_columns:
-            # Supabase-shaped schema
-            strategy_id = None
-            db.execute(text("SELECT 1"))  # ensure connection
-            # best-effort strategy record
-            strat_cols = _table_columns(db, "strategies")
-            if "user_id" in strat_cols:
-                # Cannot insert without user_id; skip strategy FK and store name in metadata.
-                strategy_id = None
-            insert = text(
-                """
-                INSERT INTO simulation_sessions
-                (user_id, strategy_id, initial_balance, final_balance, total_bets, total_wins, total_losses, net_result, maximum_drawdown, status, started_at, completed_at, metadata)
-                VALUES (:user_id, :strategy_id, :initial_balance, :final_balance, :total_bets, :total_wins, :total_losses, :net_result, :maximum_drawdown, :status, now(), now(), CAST(:metadata AS jsonb))
-                RETURNING CAST(id AS TEXT) AS id
-                """
-            )
-            row = db.execute(insert, {
-                "user_id": user.get("id") or user.get("user_id"),
-                "strategy_id": strategy_id,
-                "initial_balance": _q(payload.starting_bankroll),
-                "final_balance": _q(summary["ending_bankroll"]),
-                "total_bets": int(summary["bets_placed"]),
-                "total_wins": int(summary["wins"]),
-                "total_losses": int(summary["losses"]),
-                "net_result": _q(summary["net_result"]),
-                "maximum_drawdown": _q(summary["max_drawdown"]),
-                "status": "completed",
-                "metadata": json.dumps({
-                    "strategy_name": summary["strategy_name"],
-                    "config": payload.model_dump(mode="json"),
-                    "summary": summary,
-                    "dataset": dataset,
-                    "stop_reason": summary["stop_reason"],
-                }, default=str),
-            }).mappings().first()
-            session_id = row["id"] if row else None
-            bet_cols = _table_columns(db, "simulation_bets")
-            if session_id and "simulated_stake" in bet_cols:
-                for b in result["bets"]:
-                    db.execute(text(
-                        """
-                        INSERT INTO simulation_bets (session_id, round_id, simulated_stake, cashout_multiplier, simulated_result, outcome)
-                        VALUES (CAST(:session_id AS uuid), NULL, :stake, :cashout_target, :profit, :outcome)
-                        """
-                    ), {
-                        "session_id": session_id,
-                        "stake": _q(b["stake"]),
-                        "cashout_target": _q(b["cashout_target"]),
-                        "profit": _q(b["profit"]),
-                        "outcome": "win" if b["cashed_out"] else "loss",
-                    })
-            db.add(AuditLog(actor=user.get("username", "admin"), action="simulation_run", target=summary["strategy_name"], detail_json=json.dumps({"session_id": session_id, "bets": len(result["bets"]), "source": payload.source})))
-            db.commit()
+        if _is_supabase_schema(db):
+            user_id = user.get("user_id")
+            if not user_id:
+                raise HTTPException(status_code=401, detail="A verified Supabase user is required to save a simulation.")
+            now = datetime.now(timezone.utc).isoformat()
+            summary = result["summary"]
+            metadata = {
+                "source": payload.source,
+                "source_note": source_note,
+                "strategy": payload.strategy.model_dump(),
+                "summary": summary,
+                "assumptions": summary.get("assumptions", []),
+            }
+            round_uuid_by_external_id = {str(row["round_id"]): row["id"] for row in stored_rounds}
+            bets_payload = []
+            for index, bet in enumerate(result["bets"]):
+                source_round_id = str(bet["round_id"])
+                actual = bet["actual_multiplier"]
+                bets_payload.append({
+                    "round_id": round_uuid_by_external_id.get(source_round_id),
+                    "source_round_id": source_round_id if payload.source == "stored" else None,
+                    "bet_index": index + 1,
+                    "simulated_stake": bet["stake"],
+                    "cashout_multiplier": bet["cashout_target"],
+                    "simulated_result": actual,
+                    "actual_multiplier": actual,
+                    "outcome": "win" if bet["cashed_out"] else "loss",
+                    "cashed_out": bet["cashed_out"],
+                    "payout": bet["payout"],
+                    "profit": bet["profit"],
+                    "bankroll_after": bet["bankroll_after"],
+                })
+            try:
+                saved_id = SupabaseUserClient(user["access_token"]).rpc(
+                    "save_simulation",
+                    {
+                        "p_simulation": {
+                            "session": {
+                                "initial_balance": payload.starting_bankroll,
+                                "final_balance": summary["ending_bankroll"],
+                                "total_bets": summary["bets_placed"],
+                                "total_wins": summary["wins"],
+                                "total_losses": summary["losses"],
+                                "net_result": summary["net_result"],
+                                "maximum_drawdown": summary["max_drawdown"],
+                                "status": "completed",
+                                "started_at": now,
+                                "completed_at": now,
+                                "metadata": metadata,
+                            },
+                            "bets": bets_payload,
+                        }
+                    },
+                )
+                if isinstance(saved_id, list):
+                    saved_id = saved_id[0] if saved_id else None
+                if isinstance(saved_id, dict):
+                    saved_id = saved_id.get("save_simulation") or saved_id.get("id")
+                if not isinstance(saved_id, str) or not saved_id:
+                    raise RuntimeError("Supabase did not return the saved simulation identifier")
+                session_id = saved_id
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail="Simulation could not be saved to the authenticated Supabase account.") from exc
         else:
+            # Isolated local/legacy compatibility path; production Supabase writes
+            # use the existing normalized schema above, not the legacy ORM tables.
             sess = SimulationSession(
                 strategy_name=result["summary"]["strategy_name"],
                 status="completed",
@@ -184,20 +188,20 @@ def simulate(payload: SimulationRequest, db: Session = Depends(get_db), user: di
             )
             db.add(sess)
             db.flush()
-            for b in result["bets"]:
+            for bet in result["bets"]:
                 db.add(SimulationBet(
                     session_id=sess.id,
-                    round_id=b["round_id"],
-                    stake=b["stake"],
-                    cashout_target=b["cashout_target"],
-                    actual_multiplier=b["actual_multiplier"],
-                    cashed_out=b["cashed_out"],
-                    payout=b["payout"],
-                    profit=b["profit"],
-                    bankroll_after=b["bankroll_after"],
+                    round_id=bet["round_id"],
+                    stake=bet["stake"],
+                    cashout_target=bet["cashout_target"],
+                    actual_multiplier=bet["actual_multiplier"],
+                    cashed_out=bet["cashed_out"],
+                    payout=bet["payout"],
+                    profit=bet["profit"],
+                    bankroll_after=bet["bankroll_after"],
                 ))
             db.add(PerformanceReport(session_id=sess.id, report_type="simulation", payload_json=json.dumps(result["summary"], default=str)))
-            db.add(AuditLog(actor=user.get("username", "admin"), action="simulation_run", target=sess.strategy_name, detail_json=json.dumps({"session_id": sess.id, "bets": len(result["bets"]), "source": payload.source})))
+            db.add(AuditLog(actor=user.get("username", "user"), action="simulation_run", target=sess.strategy_name, detail_json=json.dumps({"session_id": sess.id, "bets": len(result["bets"])})))
             db.commit()
             db.refresh(sess)
             session_id = sess.id
@@ -205,63 +209,85 @@ def simulate(payload: SimulationRequest, db: Session = Depends(get_db), user: di
     return SimulationResponse(
         session_id=session_id,
         summary=SimulationSummary(**result["summary"]),
-        bets=[SimulationBetOut(**b) for b in result["bets"]],
+        bets=[SimulationBetOut(**bet) for bet in result["bets"]],
     )
 
 
 @router.get("/strategies/sessions")
-def list_sessions(limit: int = 50, db: Session = Depends(get_db)):
+def list_sessions(limit: int = 50, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     limit = max(1, min(limit, 500))
-    columns = {column["name"] for column in inspect(db.get_bind()).get_columns("simulation_sessions")}
-    if "net_result" in columns:
-        has_metadata = "metadata" in columns
-        has_strategy_id = "strategy_id" in columns
-        has_strategy_table = "strategies" in inspect(db.get_bind()).get_table_names()
-        strategy_name_expr = "strategy.name AS strategy_name_joined" if (has_strategy_id and has_strategy_table) else "NULL AS strategy_name_joined"
-        join_clause = "LEFT JOIN strategies AS strategy ON strategy.id = s.strategy_id" if (has_strategy_id and has_strategy_table) else ""
-        metadata_expr = "s.metadata" if has_metadata else "'{}' AS metadata"
+    if user.get("auth_provider") == "supabase":
+        user_id = user.get("user_id")
+        if not user_id:
+            raise HTTPException(status_code=401, detail="A verified Supabase user is required to list simulations.")
+        try:
+            rows = SupabaseUserClient(user["access_token"]).select(
+                "simulation_sessions",
+                {"user_id": f"eq.{user_id}", "order": "started_at.desc", "limit": str(limit)},
+                columns="id,status,total_bets,started_at,initial_balance,net_result,maximum_drawdown,metadata,strategy_id",
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Simulation history could not be loaded under the current account.") from exc
+        sessions = []
+        for row in rows:
+            metadata = _json_object(row.get("metadata"))
+            summary = metadata.get("summary") if isinstance(metadata.get("summary"), dict) else {}
+            net = float(row.get("net_result") or 0)
+            initial = float(row.get("initial_balance") or 0)
+            sessions.append({
+                "id": str(row["id"]),
+                "strategy_name": (metadata.get("strategy") or {}).get("name", "Simulation"),
+                "status": row.get("status"),
+                "rounds_simulated": summary.get("rounds_simulated", row.get("total_bets")),
+                "stop_reason": summary.get("stop_reason"),
+                "source": metadata.get("source"),
+                "source_note": metadata.get("source_note"),
+                "created_at": row.get("started_at"),
+                "summary": summary or {
+                    "net_result": net,
+                    "roi_percent": net / initial * 100 if initial > 0 else None,
+                    "max_drawdown": float(row.get("maximum_drawdown") or 0),
+                },
+            })
+        return sessions
+    if _is_supabase_schema(db):
+        user_id = user.get("user_id")
+        if not user_id:
+            raise HTTPException(status_code=401, detail="A verified Supabase user is required to list simulations.")
         rows = db.execute(
             text(
-                f"""
-                SELECT CAST(s.id AS TEXT) AS id,
-                       {strategy_name_expr},
-                       s.status,
-                       s.total_bets AS rounds_simulated,
-                       s.started_at AS created_at,
-                       s.net_result,
-                       s.initial_balance,
-                       {metadata_expr}
+                """
+                SELECT CAST(s.id AS TEXT) AS id, s.status, s.total_bets, s.started_at,
+                       s.initial_balance, s.net_result, s.maximum_drawdown, s.metadata,
+                       strategy.name AS persisted_strategy_name
                 FROM simulation_sessions AS s
-                {join_clause}
+                LEFT JOIN strategies AS strategy ON strategy.id = s.strategy_id
+                WHERE s.user_id = :user_id
                 ORDER BY s.started_at DESC, s.id DESC
                 LIMIT :limit
                 """
             ),
-            {"limit": limit},
+            {"user_id": user_id, "limit": limit},
         ).mappings()
         sessions = []
         for row in rows:
-            net_result = float(row["net_result"] or 0)
-            initial_balance = float(row["initial_balance"] or 0)
-            metadata = row["metadata"] or {}
-            if isinstance(metadata, str):
-                try:
-                    metadata = json.loads(metadata)
-                except ValueError:
-                    metadata = {}
-            summary = metadata.get("summary", {}) if isinstance(metadata, dict) else {}
-            strategy_name = (metadata.get("strategy_name") if isinstance(metadata, dict) else None) or row.get("strategy_name_joined") or "Simulation"
+            metadata = _json_object(row["metadata"])
+            summary = metadata.get("summary") if isinstance(metadata.get("summary"), dict) else {}
+            net = float(row["net_result"] or 0)
+            initial = float(row["initial_balance"] or 0)
             sessions.append({
                 "id": row["id"],
-                "strategy_name": strategy_name,
+                "strategy_name": row["persisted_strategy_name"] or (metadata.get("strategy") or {}).get("name", "Simulation"),
                 "status": row["status"],
-                "rounds_simulated": row["rounds_simulated"],
-                "stop_reason": (metadata.get("stop_reason") if isinstance(metadata, dict) else None) or summary.get("stop_reason"),
-                "created_at": row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else row["created_at"],
-                "summary": {
-                    "net_result": net_result,
-                    "roi_percent": (net_result / initial_balance * 100) if initial_balance > 0 else summary.get("roi_percent"),
-                    **({k: summary[k] for k in ("wins","losses","max_drawdown","total_exposure","ending_bankroll") if k in summary}),
+                "rounds_simulated": summary.get("rounds_simulated", row["total_bets"]),
+                "stop_reason": summary.get("stop_reason"),
+                "source": metadata.get("source"),
+                "source_note": metadata.get("source_note"),
+                "created_at": row["started_at"].isoformat() if hasattr(row["started_at"], "isoformat") else row["started_at"],
+                "summary": summary or {
+                    "net_result": net,
+                    "roi_percent": net / initial * 100 if initial > 0 else None,
+                    "max_drawdown": float(row["maximum_drawdown"] or 0),
                 },
             })
         return sessions
@@ -269,78 +295,124 @@ def list_sessions(limit: int = 50, db: Session = Depends(get_db)):
     rows = db.query(SimulationSession).order_by(SimulationSession.id.desc()).limit(limit).all()
     return [
         {
-            "id": r.id,
-            "strategy_name": r.strategy_name,
-            "status": r.status,
-            "rounds_simulated": r.rounds_simulated,
-            "stop_reason": r.stop_reason,
-            "created_at": r.created_at.isoformat() if r.created_at else None,
-            "summary": json.loads(r.summary_json) if r.summary_json else {},
+            "id": row.id,
+            "strategy_name": row.strategy_name,
+            "status": row.status,
+            "rounds_simulated": row.rounds_simulated,
+            "stop_reason": row.stop_reason,
+            "created_at": row.created_at.isoformat() if row.created_at else None,
+            "summary": json.loads(row.summary_json) if row.summary_json else {},
         }
-        for r in rows
+        for row in rows
     ]
 
 
 @router.get("/strategies/sessions/{session_id}")
-def get_session(session_id: str, db: Session = Depends(get_db)):
-    columns = {column["name"] for column in inspect(db.get_bind()).get_columns("simulation_sessions")}
-    if "net_result" in columns:
-        row = db.execute(text(
-            """
-            SELECT CAST(s.id AS TEXT) AS id, s.status, s.total_bets AS rounds_simulated, s.started_at, s.completed_at,
-                   s.initial_balance, s.final_balance, s.net_result, s.maximum_drawdown, s.metadata
-            FROM simulation_sessions s WHERE CAST(s.id AS TEXT)=:id LIMIT 1
-            """
-        ), {"id": str(session_id)}).mappings().first()
-        if not row:
-            raise HTTPException(status_code=404, detail="Session not found")
-        metadata = row["metadata"] or {}
-        if isinstance(metadata, str):
-            try: metadata = json.loads(metadata)
-            except ValueError: metadata = {}
-        summary = metadata.get("summary") or {
-            "net_result": float(row["net_result"] or 0),
-            "ending_bankroll": float(row["final_balance"] or 0),
-            "max_drawdown": float(row["maximum_drawdown"] or 0),
-            "rounds_simulated": row["rounds_simulated"],
-        }
-        bets = db.execute(text(
-            """
-            SELECT CAST(id AS TEXT) AS id, simulated_stake, cashout_multiplier, simulated_result, outcome, created_at
-            FROM simulation_bets WHERE CAST(session_id AS TEXT)=:id ORDER BY created_at ASC, id ASC
-            """
-        ), {"id": str(session_id)}).mappings().all()
+def get_session(session_id: str, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
+    if user.get("auth_provider") == "supabase":
+        user_id = user.get("user_id")
+        if not user_id:
+            raise HTTPException(status_code=401, detail="A verified Supabase user is required to view a simulation.")
+        try:
+            client = SupabaseUserClient(user["access_token"])
+            rows = client.select(
+                "simulation_sessions",
+                {"id": f"eq.{session_id}", "user_id": f"eq.{user_id}", "limit": "1"},
+                columns="id,status,total_bets,started_at,initial_balance,net_result,maximum_drawdown,metadata,strategy_id",
+            )
+            if not rows:
+                raise HTTPException(status_code=404, detail="Session not found")
+            row = rows[0]
+            bet_rows = client.select(
+                "simulation_bets",
+                {"session_id": f"eq.{session_id}", "order": "bet_index.asc"},
+                columns="source_round_id,bet_index,simulated_stake,cashout_multiplier,actual_multiplier,cashed_out,payout,profit,bankroll_after",
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail="Simulation detail could not be loaded under the current account.") from exc
+        metadata = _json_object(row.get("metadata"))
+        summary = metadata.get("summary") if isinstance(metadata.get("summary"), dict) else {}
         return {
-            "id": row["id"],
-            "strategy_name": metadata.get("strategy_name", "Simulation"),
-            "status": row["status"],
-            "rounds_simulated": row["rounds_simulated"],
-            "stop_reason": metadata.get("stop_reason") or summary.get("stop_reason"),
-            "config": metadata.get("config", {}),
+            "id": str(row["id"]),
+            "strategy_name": (metadata.get("strategy") or {}).get("name", "Simulation"),
+            "status": row.get("status"),
+            "rounds_simulated": summary.get("rounds_simulated", row.get("total_bets")),
+            "stop_reason": summary.get("stop_reason"),
+            "source": metadata.get("source"),
+            "source_note": metadata.get("source_note"),
+            "config": metadata.get("strategy", {}),
             "summary": summary,
             "bets": [
                 {
-                    "round_id": str(i + 1),
-                    "stake": float(b["simulated_stake"] or 0),
-                    "cashout_target": float(b["cashout_multiplier"] or 0),
-                    "actual_multiplier": None,
-                    "cashed_out": b["outcome"] == "win",
-                    "payout": float(b["simulated_stake"] or 0) + float(b["simulated_result"] or 0) if b["outcome"] == "win" else 0.0,
-                    "profit": float(b["simulated_result"] or 0),
-                    "bankroll_after": None,
+                    "round_id": bet.get("source_round_id") or f"{'Synthetic' if metadata.get('source') == 'generated' else 'Provided'} round {bet.get('bet_index')}",
+                    "stake": float(bet.get("simulated_stake") or 0),
+                    "cashout_target": float(bet.get("cashout_multiplier") or 0),
+                    "actual_multiplier": float(bet.get("actual_multiplier") or bet.get("simulated_result") or 0),
+                    "cashed_out": bool(bet.get("cashed_out")),
+                    "payout": float(bet.get("payout") or 0),
+                    "profit": float(bet.get("profit") or 0),
+                    "bankroll_after": float(bet.get("bankroll_after") or 0),
                 }
-                for i, b in enumerate(bets)
+                for bet in bet_rows
             ],
+        }
+    if _is_supabase_schema(db):
+        user_id = user.get("user_id")
+        if not user_id:
+            raise HTTPException(status_code=401, detail="A verified Supabase user is required to view a simulation.")
+        row = db.execute(
+            text(
+                """
+                SELECT CAST(s.id AS TEXT) AS id, s.status, s.total_bets, s.started_at,
+                       s.initial_balance, s.net_result, s.maximum_drawdown, s.metadata,
+                       strategy.name AS persisted_strategy_name
+                FROM simulation_sessions AS s
+                LEFT JOIN strategies AS strategy ON strategy.id = s.strategy_id
+                WHERE s.id = :session_id AND s.user_id = :user_id
+                LIMIT 1
+                """
+            ),
+            {"session_id": session_id, "user_id": user_id},
+        ).mappings().first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Session not found")
+        metadata = _json_object(row["metadata"])
+        bets = db.execute(
+            text(
+                """
+                SELECT COALESCE(source_round_id, 'Generated round ' || bet_index::text) AS round_id,
+                       simulated_stake AS stake, cashout_multiplier AS cashout_target,
+                       actual_multiplier, cashed_out, payout, profit, bankroll_after
+                FROM simulation_bets
+                WHERE session_id = :session_id
+                ORDER BY bet_index ASC, created_at ASC
+                """
+            ),
+            {"session_id": session_id},
+        ).mappings().all()
+        return {
+            "id": row["id"],
+            "strategy_name": row["persisted_strategy_name"] or (metadata.get("strategy") or {}).get("name", "Simulation"),
+            "status": row["status"],
+            "rounds_simulated": (metadata.get("summary") or {}).get("rounds_simulated", row["total_bets"]),
+            "stop_reason": (metadata.get("summary") or {}).get("stop_reason"),
+            "source": metadata.get("source"),
+            "source_note": metadata.get("source_note"),
+            "config": metadata.get("strategy", {}),
+            "summary": metadata.get("summary", {}),
+            "bets": [dict(bet) for bet in bets],
         }
 
     try:
-        sid = int(session_id)
+        legacy_id = int(session_id)
     except ValueError:
-        raise HTTPException(status_code=404, detail="Session not found")
-    row = db.query(SimulationSession).filter(SimulationSession.id == sid).first()
+        raise HTTPException(status_code=404, detail="Session not found") from None
+    row = db.query(SimulationSession).filter(SimulationSession.id == legacy_id).first()
     if not row:
         raise HTTPException(status_code=404, detail="Session not found")
-    bets = db.query(SimulationBet).filter(SimulationBet.session_id == sid).order_by(SimulationBet.id.asc()).all()
+    bets = db.query(SimulationBet).filter(SimulationBet.session_id == legacy_id).order_by(SimulationBet.id.asc()).all()
     return {
         "id": row.id,
         "strategy_name": row.strategy_name,
@@ -351,15 +423,15 @@ def get_session(session_id: str, db: Session = Depends(get_db)):
         "summary": json.loads(row.summary_json) if row.summary_json else {},
         "bets": [
             {
-                "round_id": b.round_id,
-                "stake": b.stake,
-                "cashout_target": b.cashout_target,
-                "actual_multiplier": b.actual_multiplier,
-                "cashed_out": b.cashed_out,
-                "payout": b.payout,
-                "profit": b.profit,
-                "bankroll_after": b.bankroll_after,
+                "round_id": bet.round_id,
+                "stake": bet.stake,
+                "cashout_target": bet.cashout_target,
+                "actual_multiplier": bet.actual_multiplier,
+                "cashed_out": bet.cashed_out,
+                "payout": bet.payout,
+                "profit": bet.profit,
+                "bankroll_after": bet.bankroll_after,
             }
-            for b in bets
+            for bet in bets
         ],
     }

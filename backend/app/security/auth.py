@@ -149,6 +149,16 @@ def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depen
     return {"username": username, "role": role}
 
 
+def get_authenticated_user_context(credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme)) -> dict:
+    """Return a verified user plus their bearer token for RLS-scoped PostgREST calls.
+
+    The token is only used inside trusted server handlers and must never be included
+    in an API response or application log.
+    """
+    user = get_current_user(credentials)
+    return {**user, "access_token": credentials.credentials if credentials else None}
+
+
 def require_admin(user: dict = Depends(get_current_user)) -> dict:
     if user.get("role") != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Admin role required")
