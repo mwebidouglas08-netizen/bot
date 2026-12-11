@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from ...config import get_settings
@@ -112,7 +113,53 @@ def simulate(payload: SimulationRequest, db: Session = Depends(get_db), user: di
 
 @router.get("/strategies/sessions")
 def list_sessions(limit: int = 50, db: Session = Depends(get_db)):
-    rows = db.query(SimulationSession).order_by(SimulationSession.id.desc()).limit(max(1, min(limit, 500))).all()
+    limit = max(1, min(limit, 500))
+    columns = {column["name"] for column in inspect(db.get_bind()).get_columns("simulation_sessions")}
+    if "net_result" in columns:
+        rows = db.execute(
+            text(
+                """
+                SELECT CAST(s.id AS TEXT) AS id,
+                       COALESCE(strategy.name, 'Simulation') AS strategy_name,
+                       s.status,
+                       s.total_bets AS rounds_simulated,
+                       s.started_at AS created_at,
+                       s.net_result,
+                       s.initial_balance,
+                       s.metadata
+                FROM simulation_sessions AS s
+                LEFT JOIN strategies AS strategy ON strategy.id = s.strategy_id
+                ORDER BY s.started_at DESC, s.id DESC
+                LIMIT :limit
+                """
+            ),
+            {"limit": limit},
+        ).mappings()
+        sessions = []
+        for row in rows:
+            net_result = float(row["net_result"] or 0)
+            initial_balance = float(row["initial_balance"] or 0)
+            metadata = row["metadata"] or {}
+            if isinstance(metadata, str):
+                try:
+                    metadata = json.loads(metadata)
+                except ValueError:
+                    metadata = {}
+            sessions.append({
+                "id": row["id"],
+                "strategy_name": row["strategy_name"],
+                "status": row["status"],
+                "rounds_simulated": row["rounds_simulated"],
+                "stop_reason": metadata.get("stop_reason") if isinstance(metadata, dict) else None,
+                "created_at": row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else row["created_at"],
+                "summary": {
+                    "net_result": net_result,
+                    "roi_percent": (net_result / initial_balance * 100) if initial_balance > 0 else None,
+                },
+            })
+        return sessions
+
+    rows = db.query(SimulationSession).order_by(SimulationSession.id.desc()).limit(limit).all()
     return [
         {
             "id": r.id,

@@ -38,7 +38,7 @@ class RoundCreate(BaseModel):
 
 class RoundOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    id: int
+    id: int | str
     round_id: str
     timestamp: datetime
     multiplier: Optional[float]
