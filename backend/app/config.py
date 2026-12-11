@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,7 +21,9 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "change-me-strong-password"
     # None means: use local SQLite only outside Vercel; production never infers a DB.
-    database_url: str | None = None
+    database_url: Optional[str] = None
+    supabase_db_url: str = ""
+    postgres_url: str = ""
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     log_level: str = "INFO"
 
@@ -30,6 +32,7 @@ class Settings(BaseSettings):
     authorized_operator_api_key: str = ""
     monitor_source: str = "import"
     monitor_poll_seconds: float = 2.0
+    run_monitor_worker: bool = False
 
     max_stake: float = 100.0
     max_session_exposure: float = 1000.0
@@ -46,6 +49,15 @@ class Settings(BaseSettings):
         # production without making missing secrets prevent liveness diagnostics.
         if os.getenv("VERCEL") == "1" and not os.getenv("APP_ENV"):
             self.app_env = "production"
+        # Accept common platform/Supabase aliases when DATABASE_URL is not set.
+        if not self.database_url:
+            for candidate in (self.supabase_db_url, self.postgres_url, os.getenv("SUPABASE_DB_URL", ""), os.getenv("POSTGRES_URL", ""), os.getenv("POSTGRES_PRISMA_URL", ""), os.getenv("DATABASE_URL_UNPOOLED", "")):
+                if candidate and candidate.strip():
+                    self.database_url = candidate.strip()
+                    break
+        # Normalize postgres:// for SQLAlchemy.
+        if self.database_url and self.database_url.startswith("postgres://"):
+            self.database_url = "postgresql://" + self.database_url[len("postgres://"):]
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

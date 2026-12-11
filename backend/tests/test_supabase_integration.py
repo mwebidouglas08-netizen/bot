@@ -1,6 +1,10 @@
 import pytest
 from datetime import datetime
-from zoneinfo import ZoneInfo
+try:
+    from zoneinfo import ZoneInfo
+except Exception:
+    import pytest
+    pytest.skip("zoneinfo not available on this Python", allow_module_level=True)
 
 from app.services.supabase_client import SupabaseNotConfigured, SupabaseService, SupabaseUserClient
 from app.services.supabase_worker_store import parse_timestamp, SupabaseWorkerStore
