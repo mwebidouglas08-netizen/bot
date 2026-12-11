@@ -1,4 +1,6 @@
-# Deployment
+# Legacy Local/Docker Deployment Notes
+
+For the current Supabase/Vercel/Railway readiness and actual blocker status, see the repository-root [`DEPLOYMENT.md`](../DEPLOYMENT.md). The commands below describe the retained legacy local FastAPI/SQLAlchemy app and are not proof of hosted deployment.
 
 ## Local (SQLite, quickest)
 ### Backend

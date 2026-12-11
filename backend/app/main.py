@@ -15,6 +15,7 @@ from .database import Base, engine, SessionLocal
 from .models import models  # noqa: F401
 from .models.models import Round, MonitoringEvent
 from .security.auth import ensure_admin_user
+from .security.supabase_auth import require_supabase_user
 from .security.rate_limit import rate_limit_dependency
 from .services.game_monitor import monitor_loop, monitor_state
 from .api.routes import health, auth, rounds, fairness, strategies, analytics, settings as settings_route
@@ -126,6 +127,12 @@ app.include_router(fairness.router, prefix="/api", tags=["fairness"])
 app.include_router(strategies.router, prefix="/api", tags=["strategies"])
 app.include_router(analytics.router, prefix="/api", tags=["analytics"])
 app.include_router(settings_route.router, prefix="/api", tags=["settings"])
+
+
+@app.get("/api/auth/supabase/me")
+def supabase_me(user: dict = Depends(require_supabase_user)):
+    """Session-validation endpoint for clients using Supabase Auth during migration."""
+    return {"user": user}
 
 
 @app.get("/")

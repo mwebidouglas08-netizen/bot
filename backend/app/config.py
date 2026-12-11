@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 from typing import List
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,6 +37,12 @@ class Settings(BaseSettings):
     max_session_minutes: int = 120
 
     rate_limit_per_minute: int = 120
+
+    @model_validator(mode="after")
+    def require_production_secret_strength(self):
+        if self.app_env.lower() == "production" and len(self.secret_key.encode("utf-8")) < 32:
+            raise ValueError("SECRET_KEY must contain at least 32 bytes in production")
+        return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
