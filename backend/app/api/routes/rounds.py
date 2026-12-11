@@ -4,30 +4,19 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from typing import List, Optional, Literal
-
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from ...database import get_db
 from ...models.models import Round, AuditLog
 from ...schemas.common import RoundCreate, RoundOut
-from ...security.auth import require_admin
+from ...security.auth import get_authenticated_user_context, require_admin
+from ...services.supabase_client import SupabaseUserClient
 from ...services.round_processor import RoundProcessor
 from ...services.round_schema import resolve_round_read_columns
 
 router = APIRouter()
-
-
-def _normalize_source(source: Optional[str]) -> str:
-    s = (source or "historical_import").strip().lower()
-    mapping = {
-        "import": "historical_import",
-        "imported": "historical_import",
-        "live": "authorized_live",
-        "authorized_api": "authorized_live",
-    }
-    return mapping.get(s, s)
 
 
 @router.get("/rounds", response_model=List[RoundOut])
@@ -54,7 +43,7 @@ def list_rounds(
     params: dict[str, object] = {"limit": limit, "offset": offset}
     if source:
         conditions.append(f"{columns.source} = :source")
-        params["source"] = _normalize_source(source)
+        params["source"] = source
     if search:
         conditions.append(f"LOWER(CAST({columns.round_id} AS TEXT)) LIKE :search ESCAPE '!'")
         escaped = search.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
@@ -128,88 +117,103 @@ def get_round(round_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/rounds/import", response_model=dict)
-def import_rounds(payload: List[RoundCreate], db: Session = Depends(get_db), user: dict = Depends(require_admin)):
+def import_rounds(
+    payload: List[RoundCreate],
+    db: Session = Depends(get_db),
+    user: dict = Depends(get_authenticated_user_context),
+):
     if not payload:
         raise HTTPException(status_code=400, detail="Import payload must contain at least one round record")
     if len(payload) > 5000:
         raise HTTPException(status_code=413, detail="Import batch too large (max 5000 records)")
 
+    # Validate and normalize all rows before starting writes. Imports always retain
+    # historical provenance; callers cannot assign authorized_live via CSV/API.
+    normalized = []
+    errors: List[dict] = []
+    for idx, item in enumerate(payload):
+        round_id = str(item.round_id).strip()
+        if not round_id or len(round_id) > 128:
+            errors.append({"index": idx, "round_id": round_id, "error": "round_id must contain 1 to 128 characters"})
+            continue
+        if item.status not in {"bet", "run", "end", "completed", "unknown"}:
+            errors.append({"index": idx, "round_id": round_id, "error": "unsupported round status"})
+            continue
+        if item.multiplier is None and item.status in {"completed", "end"}:
+            errors.append({"index": idx, "round_id": round_id, "error": "multiplier is required for completed/end rounds"})
+            continue
+        timestamp = item.timestamp
+        if timestamp is not None:
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            else:
+                timestamp = timestamp.astimezone(timezone.utc)
+            if timestamp > datetime.now(timezone.utc):
+                errors.append({"index": idx, "round_id": round_id, "error": "timestamp cannot be in the future"})
+                continue
+        normalized.append({
+            "round_id": round_id,
+            "multiplier": item.multiplier,
+            "status": item.status,
+            "timestamp": timestamp,
+            "raw_payload": item.raw_payload or {},
+        })
+    if errors:
+        raise HTTPException(status_code=422, detail={"message": "Import contains invalid rows", "errors": errors[:100]})
+
+    round_columns = {column["name"] for column in inspect(db.get_bind()).get_columns("rounds")}
+    if "external_round_id" in round_columns:
+        if user.get("auth_provider") != "supabase" or user.get("role") not in {"operator", "admin"}:
+            raise HTTPException(status_code=403, detail="An authorized operator account is required for historical imports.")
+        try:
+            result = SupabaseUserClient(user["access_token"]).rpc(
+                "import_historical_rounds",
+                {
+                    "p_rounds": [
+                        {
+                            "external_round_id": row["round_id"],
+                            "crash_multiplier": row["multiplier"],
+                            "round_status": row["status"],
+                            "source_timestamp": row["timestamp"].isoformat() if row["timestamp"] else None,
+                            "payload": row["raw_payload"],
+                        }
+                        for row in normalized
+                    ]
+                },
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="Historical import was rejected. Check the CSV values and operator authorization.") from exc
+        if not isinstance(result, dict):
+            raise HTTPException(status_code=502, detail="Supabase returned an invalid historical import result.")
+        return result
+
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required in local legacy mode")
     processor = RoundProcessor(db)
     created = 0
     duplicates = 0
-    rejected = 0
-    errors: List[dict] = []
-    seen_ids: set[str] = set()
-
-    for idx, item in enumerate(payload):
-        round_id = str(item.round_id).strip()
-        if not round_id:
-            rejected += 1
-            errors.append({"index": idx, "round_id": item.round_id, "error": "round_id is required"})
-            continue
-        if round_id in seen_ids:
+    for row in normalized:
+        _, was_created = processor.ingest_round(
+            round_id=row["round_id"],
+            multiplier=row["multiplier"],
+            status=row["status"],
+            source="historical_import",
+            timestamp=row["timestamp"],
+            raw_payload=row["raw_payload"],
+        )
+        if was_created:
+            created += 1
+        else:
             duplicates += 1
-            errors.append({"index": idx, "round_id": round_id, "error": "duplicate round_id in payload"})
-            continue
-        seen_ids.add(round_id)
-
-        if item.multiplier is None and item.status in {"completed", "end"}:
-            rejected += 1
-            errors.append({"index": idx, "round_id": round_id, "error": "multiplier is required for completed/end rounds"})
-            continue
-
-        ts = item.timestamp
-        if ts is not None:
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            # Future timestamps are rejected.
-            if ts > datetime.now(timezone.utc):
-                rejected += 1
-                errors.append({"index": idx, "round_id": round_id, "error": "timestamp cannot be in the future"})
-                continue
-        source = _normalize_source(item.source)
-        if source not in {"authorized_live", "historical_import", "simulation", "unknown"}:
-            rejected += 1
-            errors.append({"index": idx, "round_id": round_id, "error": f"unsupported source '{item.source}'"})
-            continue
-
-        try:
-            _, was_created = processor.ingest_round(
-                round_id=round_id,
-                multiplier=item.multiplier,
-                status=item.status,
-                source=source,
-                timestamp=ts,
-                raw_payload=item.raw_payload,
-            )
-            if was_created:
-                created += 1
-            else:
-                duplicates += 1
-        except Exception as exc:
-            rejected += 1
-            errors.append({"index": idx, "round_id": round_id, "error": f"ingest_failed:{type(exc).__name__}"})
-
-    db.add(AuditLog(
-        actor=user.get("username", "admin"),
-        action="rounds_imported",
-        target="rounds",
-        detail_json=json.dumps({
-            "received": len(payload),
-            "created": created,
-            "duplicates": duplicates,
-            "rejected": rejected,
-        })
-    ))
+    db.add(AuditLog(actor=user["username"], action="rounds_imported", target="rounds", detail_json=json.dumps({
+        "received": len(payload), "created": created, "duplicates": duplicates, "source_type": "historical_import"
+    })))
     db.commit()
     return {
-        "received": len(payload),
-        "imported": created,
+        "imported": len(payload),
         "created": created,
         "duplicates": duplicates,
-        "rejected": rejected,
-        "updated_or_duplicates": duplicates,
-        "errors": errors[:100],
+        "source_type": "historical_import",
     }
 
 

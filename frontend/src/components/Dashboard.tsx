@@ -21,6 +21,58 @@ const tabs: {id:Tab; label:string}[] = [
 ];
 
 function fmt(n:any, d=2){ if(n===null||n===undefined||Number.isNaN(Number(n))) return "-"; return Number(n).toFixed(d); }
+function parseRoundCsv(input:string){
+  const text=input.replace(/^\uFEFF/,"");
+  const rows:string[][]=[]; let row:string[]=[]; let field=""; let quoted=false;
+  for(let i=0;i<text.length;i++){
+    const char=text[i];
+    if(quoted){
+      if(char==='"'&&text[i+1]==='"'){field+='"';i++;}
+      else if(char==='"') quoted=false;
+      else field+=char;
+    }else if(char==='"') quoted=true;
+    else if(char===","){row.push(field);field="";}
+    else if(char==="\n"||char==="\r"){
+      if(char==="\r"&&text[i+1]==="\n")i++;
+      row.push(field);field="";
+      if(row.some((cell)=>cell.trim())) rows.push(row);
+      row=[];
+    }else field+=char;
+  }
+  if(quoted) throw new Error("CSV has an unterminated quoted field.");
+  row.push(field);if(row.some((cell)=>cell.trim()))rows.push(row);
+  if(rows.length<2)throw new Error("CSV must contain a header and at least one round row.");
+  const headers=rows[0].map((value)=>value.trim().toLowerCase());
+  const idColumn=headers.indexOf("round_id")>=0?headers.indexOf("round_id"):headers.indexOf("external_round_id");
+  const multiplierColumn=headers.indexOf("multiplier")>=0?headers.indexOf("multiplier"):headers.indexOf("crash_multiplier");
+  const timestampColumn=headers.indexOf("timestamp")>=0?headers.indexOf("timestamp"):headers.indexOf("source_timestamp");
+  const statusColumn=headers.indexOf("status")>=0?headers.indexOf("status"):headers.indexOf("round_status");
+  if(idColumn<0||multiplierColumn<0)throw new Error("CSV requires round_id (or external_round_id) and multiplier (or crash_multiplier) columns.");
+  const rounds=rows.slice(1).map((cells,index)=>{
+    const round_id=(cells[idColumn]||"").trim();
+    const multiplier=Number((cells[multiplierColumn]||"").trim());
+    if(!round_id||round_id.length>128||!Number.isFinite(multiplier)||multiplier<1)throw new Error(`Invalid round id or multiplier on CSV row ${index+2}.`);
+    const timestampText=timestampColumn>=0?(cells[timestampColumn]||"").trim():"";
+    const timestamp=timestampText?new Date(timestampText):null;
+    if(timestampText&&(!timestamp||Number.isNaN(timestamp.getTime())))throw new Error(`Invalid timestamp on CSV row ${index+2}.`);
+    const status=statusColumn>=0?(cells[statusColumn]||"completed").trim().toLowerCase():"completed";
+    if(!["bet","run","end","completed","unknown"].includes(status))throw new Error(`Unsupported round status on CSV row ${index+2}.`);
+    return {round_id,multiplier,status,timestamp:timestamp?.toISOString()??null,source:"historical_import"};
+  });
+  if(rounds.length>5000)throw new Error("Import is limited to 5000 rounds per file.");
+  return rounds;
+}
+function capSimulationToRisk(current:any, risk:any){
+  return {
+    ...current,
+    base_stake:Math.min(Number(current.base_stake)||1, Number(risk.max_stake)||1),
+    stop_loss:Math.min(Number(current.stop_loss)||1, Number(risk.max_session_loss)||1),
+    max_rounds:Math.min(Number(current.max_rounds)||1, Number(risk.max_rounds_per_session)||1),
+    max_session_minutes:Math.min(Number(current.max_session_minutes)||1, Number(risk.max_session_minutes)||1),
+    max_exposure:Math.min(Number(current.max_exposure)||1, Number(risk.max_session_exposure)||1),
+    max_consecutive_losses:Math.min(Number(current.max_consecutive_losses)||1, Number(risk.max_consecutive_losses)||1),
+  };
+}
 
 export default function Dashboard(){
   const [tab,setTab]=useState<Tab>("overview");
@@ -40,6 +92,8 @@ export default function Dashboard(){
   const [historyRows,setHistoryRows]=useState<any[]>([]);
   const [historyTotal,setHistoryTotal]=useState(0);
   const [historyLoading,setHistoryLoading]=useState(false);
+  const [importBusy,setImportBusy]=useState(false);
+  const [importNotice,setImportNotice]=useState("");
   const [dist,setDist]=useState<any>(null);
   const [logs,setLogs]=useState<any[]>([]);
   const [error,setError]=useState<string>("");
@@ -71,8 +125,8 @@ export default function Dashboard(){
   // simulation form
   const [sim,setSim]=useState<any>({
     name:"conservative-fixed", base_stake:1, cashout_target:1.5, use_variable_cashout:false,
-    variable_cashout_low:1.3, variable_cashout_high:2.0, stop_loss:50, stop_win:50, max_rounds:200,
-    max_session_minutes:60, max_exposure:500, max_consecutive_losses:10, cooldown_after_loss:0,
+    variable_cashout_low:1.3, variable_cashout_high:2.0, stop_loss:25, stop_win:50, max_rounds:100,
+    max_session_minutes:60, max_exposure:100, max_consecutive_losses:5, cooldown_after_loss:0,
     martingale_multiplier:1.0, reset_stake_on_win:true, round_count:200, source:"stored", starting_bankroll:1000, seed:42
   });
   const [simResult,setSimResult]=useState<any>(null);
@@ -112,7 +166,10 @@ export default function Dashboard(){
       if(d.status==="fulfilled") setDist(d.value);
       if(fr.status==="fulfilled") setFairnessRecords(fr.value);
       if(sess.status==="fulfilled") setSessions(sess.value);
-      if(st.status==="fulfilled") setSettings(st.value);
+      if(st.status==="fulfilled"){
+        setSettings(st.value);
+        setSim((current:any)=>capSimulationToRisk(current,st.value));
+      }
       if(failures.length) setError(failures.join(" · "));
       await refreshSession();
     }finally{ setLoading(false); }
@@ -243,6 +300,18 @@ export default function Dashboard(){
     }catch(err:any){ setError(err.message); }
   }
 
+  async function importHistoricalCsv(file:File|null){
+    if(!file)return;
+    setImportBusy(true);setImportNotice("");setError("");
+    try{
+      const rows=parseRoundCsv(await file.text());
+      const result=await api.importRounds(rows);
+      setImportNotice(`Historical import complete: ${result.created??0} new, ${result.duplicates??result.updated_or_duplicates??0} duplicates. Source: historical_import.`);
+      await refreshAll();
+    }catch(problem:any){setError(`Historical import: ${problem.message||String(problem)}`);}
+    finally{setImportBusy(false);}
+  }
+
   async function runSimulation(e:any){
     e.preventDefault(); setError("");
     try{
@@ -266,13 +335,12 @@ export default function Dashboard(){
     e.preventDefault(); setError("");
     try{
       const payload = {
-        monitor_source: settings.monitor_source,
         max_stake:Number(settings.max_stake), max_session_exposure:Number(settings.max_session_exposure),
         max_session_loss:Number(settings.max_session_loss), max_daily_loss:Number(settings.max_daily_loss),
         max_consecutive_losses:Number(settings.max_consecutive_losses), max_rounds_per_session:Number(settings.max_rounds_per_session),
         max_session_minutes:Number(settings.max_session_minutes),
       };
-      const r = await api.updateSettings(payload); setSettings(r);
+      const r = await api.updateSettings(payload); setSettings(r); setSim((current:any)=>capSimulationToRisk(current,r));
     }catch(err:any){ setError(err.message); }
   }
 
@@ -367,7 +435,7 @@ export default function Dashboard(){
 
         {tab==="history" && (
           <section className="card history-panel">
-            <div className="history-heading"><div><h3 className="font-semibold">Round History</h3><p>Filter stored observations by provenance, multiplier and date. Values reflect recorded data only.</p></div><button className="btn-muted" type="button" onClick={()=>downloadRoundCsv(historyRows)} disabled={!historyRows.length}>Export current page CSV</button></div>
+            <div className="history-heading"><div><h3 className="font-semibold">Round History</h3><p>Filter stored observations by provenance, multiplier and date. Values reflect recorded data only.</p></div><div className="flex flex-wrap gap-2"><label className="btn-muted cursor-pointer">{importBusy?"Importing…":"Import historical CSV"}<input className="sr-only" type="file" accept=".csv,text/csv" disabled={importBusy} onChange={(event)=>{void importHistoricalCsv(event.target.files?.[0]??null);event.currentTarget.value="";}} /></label><button className="btn-muted" type="button" onClick={()=>downloadRoundCsv(historyRows)} disabled={!historyRows.length}>Export current page CSV</button></div></div>{importNotice&&<p role="status" className="text-xs text-emerald-300 mt-2">{importNotice}</p>}<p className="text-xs text-slate-400 mt-2">CSV import is restricted to authorized operator accounts; rows are stored as historical_import, never live.</p>
             <div className="history-filters">
               <Field label="Search round ID"><input className="input" value={historySearch} onChange={(event)=>{setHistorySearch(event.target.value);setHistoryPage(0);}} placeholder="Search round identifier" /></Field>
               <Field label="Source"><select className="input" value={historySource} onChange={(event)=>{setHistorySource(event.target.value);setHistoryPage(0);}}><option value="">All sources</option><option value="imported">Imported</option><option value="historical_import">Historical import</option><option value="authorized_live">Authorized live</option><option value="simulated">Simulated</option><option value="simulation">Simulation</option></select></Field>
@@ -488,6 +556,10 @@ export default function Dashboard(){
                     <KV k="Stop reason" v={simResult.summary.stop_reason} />
                   </div>
                   <div className="text-xs text-slate-300 bg-slate-950 p-3 rounded-lg whitespace-pre-wrap">{simResult.summary.disclaimer}</div>
+                  <div className="rounded-lg border border-slate-700 bg-slate-950/60 p-3 text-xs text-slate-300">
+                    <strong className="block mb-1">Data provenance and assumptions</strong>
+                    {(simResult.summary.assumptions||[]).map((assumption:string,index:number)=><div key={index}>• {assumption}</div>)}
+                  </div>
                   <div className="h-56">
                     <ResponsiveContainer width="100%" height="100%">
                       <LineChart data={(simResult.bets||[]).map((b:any,i:number)=>({i:i+1, bankroll:b.bankroll_after}))}>
@@ -503,8 +575,8 @@ export default function Dashboard(){
             <div className="card lg:col-span-2">
               <h3 className="font-semibold mb-2">Saved Sessions</h3>
               <div className="overflow-auto">
-                <table className="table"><thead><tr><th>ID</th><th>Strategy</th><th>Rounds</th><th>Net</th><th>ROI%</th><th>Stop reason</th><th>Created</th></tr></thead>
-                <tbody>{sessions.map((s:any)=>(<tr key={s.id}><td>{s.id}</td><td>{s.strategy_name}</td><td>{s.rounds_simulated}</td><td>{fmt(s.summary?.net_result)}</td><td>{fmt(s.summary?.roi_percent)}</td><td className="text-xs">{s.stop_reason}</td><td className="text-xs text-slate-400">{s.created_at}</td></tr>))}</tbody></table>
+                <table className="table"><thead><tr><th>ID</th><th>Strategy</th><th>Rounds</th><th>Source</th><th>Net</th><th>ROI%</th><th>Stop reason</th><th>Created</th></tr></thead>
+                <tbody>{sessions.map((s:any)=>(<tr key={s.id}><td>{s.id}</td><td>{s.strategy_name}</td><td>{s.rounds_simulated}</td><td className="text-xs" title={s.source_note||""}>{s.source||"-"}</td><td>{fmt(s.summary?.net_result)}</td><td>{fmt(s.summary?.roi_percent)}</td><td className="text-xs">{s.stop_reason}</td><td className="text-xs text-slate-400">{s.created_at}</td></tr>))}</tbody></table>
               </div>
             </div>
           </div>
@@ -573,13 +645,11 @@ export default function Dashboard(){
               <h3 className="font-semibold mb-2">Runtime Settings</h3>
               {!settings ? <div className="text-slate-400 text-sm">Loading...</div> : (
                 <form onSubmit={saveSettings} className="grid grid-cols-2 gap-3">
-                  <Field label="Monitor source">
-                    <select className="input" value={settings.monitor_source} onChange={e=>setSettings({...settings,monitor_source:e.target.value})}>
-                      <option value="simulated">simulated</option>
-                      <option value="import">import</option>
-                      <option value="authorized_api">authorized_api (guarded)</option>
-                    </select>
-                  </Field>
+                  <div className="col-span-2 rounded-lg border border-slate-700 bg-slate-950/60 p-3">
+                    <div className="label">Monitor source · deployment managed</div>
+                    <div className="text-sm text-slate-100">{settings.monitor_source || "not configured"}</div>
+                    <p className="mt-1 text-xs text-slate-400">Changing this setting here cannot start a worker or connect a data source. No live adapter is configured in production.</p>
+                  </div>
                   <Field label="Max stake"><input className="input" type="number" value={settings.max_stake} onChange={e=>setSettings({...settings,max_stake:e.target.value})}/></Field>
                   <Field label="Max session exposure"><input className="input" type="number" value={settings.max_session_exposure} onChange={e=>setSettings({...settings,max_session_exposure:e.target.value})}/></Field>
                   <Field label="Max session loss"><input className="input" type="number" value={settings.max_session_loss} onChange={e=>setSettings({...settings,max_session_loss:e.target.value})}/></Field>

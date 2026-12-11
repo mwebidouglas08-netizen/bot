@@ -16,6 +16,90 @@ class SupabaseNotConfigured(RuntimeError):
     pass
 
 
+class SupabaseUserClient:
+    """PostgREST client that forwards the verified end-user JWT so RLS applies."""
+
+    def __init__(self, access_token: str, url: str | None = None, anon_key: str | None = None, timeout: float = 10.0):
+        self.url = (url or os.getenv("SUPABASE_URL", "")).rstrip("/")
+        self.key = anon_key or os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY", "")
+        self.access_token = access_token
+        self.timeout = timeout
+        if not self.url or not self.key or not self.access_token:
+            raise SupabaseNotConfigured("Supabase URL, publishable key, and authenticated user token are required")
+
+    def _headers(self, prefer: str | None = None) -> dict[str, str]:
+        headers = {
+            "apikey": self.key,
+            "Authorization": f"Bearer {self.access_token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        if prefer:
+            headers["Prefer"] = prefer
+        return headers
+
+    def select(self, table: str, filters: dict[str, str], *, columns: str = "*") -> list[dict[str, Any]]:
+        if not table.replace("_", "").isalnum():
+            raise ValueError("Invalid table name")
+        query = {"select": columns, **filters}
+        response = httpx.get(
+            f"{self.url}/rest/v1/{table}",
+            params=query,
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, list):
+            raise RuntimeError("Supabase returned an unexpected list response")
+        return data
+
+    def upsert(self, table: str, row: dict[str, Any], *, on_conflict: str) -> list[dict[str, Any]]:
+        if not table.replace("_", "").isalnum() or not on_conflict.replace("_", "").isalnum():
+            raise ValueError("Invalid table or conflict column")
+        response = httpx.post(
+            f"{self.url}/rest/v1/{table}",
+            params={"on_conflict": on_conflict},
+            json=row,
+            headers=self._headers("resolution=merge-duplicates,return=representation"),
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, list):
+            raise RuntimeError("Supabase returned an unexpected upsert response")
+        return data
+
+    def insert(self, table: str, row: dict[str, Any]) -> list[dict[str, Any]]:
+        if not table.replace("_", "").isalnum():
+            raise ValueError("Invalid table name")
+        response = httpx.post(
+            f"{self.url}/rest/v1/{table}",
+            json=row,
+            headers=self._headers("return=representation"),
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, list):
+            raise RuntimeError("Supabase returned an unexpected insert response")
+        return data
+
+    def rpc(self, function: str, payload: dict[str, Any]) -> Any:
+        if not function.replace("_", "").isalnum():
+            raise ValueError("Invalid RPC function name")
+        response = httpx.post(
+            f"{self.url}/rest/v1/rpc/{function}",
+            json=payload,
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        if not response.content:
+            return None
+        return response.json()
+
+
 class SupabaseService:
     def __init__(self, url: str | None = None, service_key: str | None = None, timeout: float = 10.0):
         self.url = (url or os.getenv("SUPABASE_URL", "")).rstrip("/")

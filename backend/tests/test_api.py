@@ -114,3 +114,23 @@ def test_simulation_endpoint():
     body = r.json()
     assert body["summary"]["bets_placed"] > 0
     assert "disclaimer" in body["summary"]
+
+
+def test_stored_simulation_never_falls_back_to_generated_data():
+    from app.models.models import Round
+
+    db = SessionLocal()
+    try:
+        db.query(Round).delete()
+        db.commit()
+    finally:
+        db.close()
+
+    response = client.post("/api/strategies/simulate", json={
+        "strategy": {"name": "history-only", "base_stake": 1, "cashout_target": 1.5},
+        "source": "stored",
+        "round_count": 10,
+        "save_session": False,
+    }, headers=auth())
+    assert response.status_code == 409
+    assert "No historical rounds" in response.json()["detail"]
