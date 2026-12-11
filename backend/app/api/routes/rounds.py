@@ -5,6 +5,7 @@ import json
 from datetime import datetime
 from typing import List, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ...database import get_db
@@ -12,6 +13,7 @@ from ...models.models import Round, AuditLog
 from ...schemas.common import RoundCreate, RoundOut
 from ...security.auth import require_admin
 from ...services.round_processor import RoundProcessor
+from ...services.round_schema import resolve_round_read_columns
 
 router = APIRouter()
 
@@ -34,40 +36,83 @@ def list_rounds(
         raise HTTPException(status_code=422, detail="min_multiplier cannot exceed max_multiplier")
     if start_at is not None and end_at is not None and start_at > end_at:
         raise HTTPException(status_code=422, detail="start_at cannot be later than end_at")
-    q = db.query(Round)
+
+    columns = resolve_round_read_columns(db)
+    conditions = []
+    params: dict[str, object] = {"limit": limit, "offset": offset}
     if source:
-        q = q.filter(Round.source == source)
+        conditions.append(f"{columns.source} = :source")
+        params["source"] = source
     if search:
-        q = q.filter(Round.round_id.contains(search, autoescape=True))
+        conditions.append(f"LOWER(CAST({columns.round_id} AS TEXT)) LIKE :search ESCAPE '!'")
+        escaped = search.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        params["search"] = f"%{escaped}%"
     if min_multiplier is not None:
-        q = q.filter(Round.multiplier >= min_multiplier)
+        conditions.append(f"{columns.multiplier} >= :min_multiplier")
+        params["min_multiplier"] = min_multiplier
     if max_multiplier is not None:
-        q = q.filter(Round.multiplier <= max_multiplier)
+        conditions.append(f"{columns.multiplier} <= :max_multiplier")
+        params["max_multiplier"] = max_multiplier
     if start_at is not None:
-        q = q.filter(Round.timestamp >= start_at)
+        conditions.append(f"{columns.timestamp} >= :start_at")
+        params["start_at"] = start_at
     if end_at is not None:
-        q = q.filter(Round.timestamp <= end_at)
-    total = q.count()
-    if sort == "oldest":
-        ordering = (Round.timestamp.asc(), Round.id.asc())
-    elif sort == "multiplier_desc":
-        ordering = (Round.multiplier.desc().nullslast(), Round.timestamp.desc(), Round.id.desc())
-    elif sort == "multiplier_asc":
-        ordering = (Round.multiplier.asc().nullsfirst(), Round.timestamp.desc(), Round.id.desc())
-    else:
-        ordering = (Round.timestamp.desc(), Round.id.desc())
-    rows = q.order_by(*ordering).offset(offset).limit(limit).all()
-    response.headers["X-Total-Count"] = str(total)
+        conditions.append(f"{columns.timestamp} <= :end_at")
+        params["end_at"] = end_at
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    count_params = {key: value for key, value in params.items() if key not in {"limit", "offset"}}
+    count = db.execute(text(f"SELECT count(*) FROM rounds {where}"), count_params).scalar_one()
+
+    round_time = columns.timestamp
+    ordering = {
+        "newest": f"{round_time} DESC NULLS LAST, id DESC",
+        "oldest": f"{round_time} ASC NULLS FIRST, id ASC",
+        "multiplier_desc": f"{columns.multiplier} DESC NULLS LAST, {round_time} DESC NULLS LAST, id DESC",
+        "multiplier_asc": f"{columns.multiplier} ASC NULLS FIRST, {round_time} DESC NULLS LAST, id DESC",
+    }[sort]
+    rows = db.execute(
+        text(
+            f"""
+            SELECT CAST(id AS TEXT) AS id,
+                   {columns.round_id} AS round_id,
+                   {round_time} AS timestamp,
+                   {columns.multiplier} AS multiplier,
+                   {columns.status} AS status,
+                   {columns.source} AS source
+            FROM rounds {where}
+            ORDER BY {ordering}
+            LIMIT :limit OFFSET :offset
+            """
+        ),
+        params,
+    ).mappings().all()
+    response.headers["X-Total-Count"] = str(count)
     response.headers["Access-Control-Expose-Headers"] = "X-Total-Count, X-Request-ID"
-    return rows
+    return [dict(row) for row in rows]
 
 
 @router.get("/rounds/{round_id}", response_model=RoundOut)
 def get_round(round_id: str, db: Session = Depends(get_db)):
-    row = db.query(Round).filter(Round.round_id == round_id).first()
+    columns = resolve_round_read_columns(db)
+    row = db.execute(
+        text(
+            f"""
+            SELECT CAST(id AS TEXT) AS id,
+                   {columns.round_id} AS round_id,
+                   {columns.timestamp} AS timestamp,
+                   {columns.multiplier} AS multiplier,
+                   {columns.status} AS status,
+                   {columns.source} AS source
+            FROM rounds
+            WHERE {columns.round_id} = :round_id
+            LIMIT 1
+            """
+        ),
+        {"round_id": round_id},
+    ).mappings().first()
     if not row:
         raise HTTPException(status_code=404, detail="Round not found")
-    return row
+    return dict(row)
 
 
 @router.post("/rounds/import", response_model=dict)

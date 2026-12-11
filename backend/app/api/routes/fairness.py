@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import List
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from ...database import get_db
@@ -54,7 +55,57 @@ def verify(payload: FairnessVerifyRequest, db: Session = Depends(get_db)):
 
 @router.get("/fairness/records", response_model=List[dict])
 def list_records(limit: int = 100, db: Session = Depends(get_db)):
-    rows = db.query(FairnessRecord).order_by(FairnessRecord.id.desc()).limit(max(1, min(limit, 1000))).all()
+    limit = max(1, min(limit, 1000))
+    columns = {column["name"] for column in inspect(db.get_bind()).get_columns("fairness_records")}
+    if "client_seeds" in columns:
+        rows = db.execute(
+            text(
+                """
+                SELECT CAST(f.id AS TEXT) AS id,
+                       r.external_round_id AS round_id,
+                       f.server_seed_hash,
+                       f.client_seeds,
+                       f.extracted_hex AS hex_value,
+                       CAST(f.extracted_decimal AS TEXT) AS decimal_value,
+                       f.calculated_multiplier,
+                       f.recorded_multiplier,
+                       f.hash_algorithm AS algorithm,
+                       f.verification_status,
+                       f.verification_details AS verification_notes,
+                       f.created_at
+                FROM fairness_records AS f
+                LEFT JOIN rounds AS r ON r.id = f.round_id
+                ORDER BY f.created_at DESC, f.id DESC
+                LIMIT :limit
+                """
+            ),
+            {"limit": limit},
+        ).mappings()
+        records = []
+        for row in rows:
+            notes = row["verification_notes"]
+            if isinstance(notes, str):
+                try:
+                    notes = json.dumps(json.loads(notes), sort_keys=True)
+                except ValueError:
+                    pass
+            elif notes is not None:
+                notes = json.dumps(notes, sort_keys=True)
+            seeds = row["client_seeds"] or []
+            if isinstance(seeds, str):
+                try:
+                    seeds = json.loads(seeds)
+                except ValueError:
+                    seeds = []
+            records.append({
+                **dict(row),
+                "client_seeds": seeds,
+                "verification_notes": notes,
+                "created_at": row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else row["created_at"],
+            })
+        return records
+
+    rows = db.query(FairnessRecord).order_by(FairnessRecord.id.desc()).limit(limit).all()
     return [
         {
             "id": r.id,
