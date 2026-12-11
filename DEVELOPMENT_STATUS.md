@@ -22,7 +22,7 @@
 - Frontend ESLint, TypeScript check and optimized Next.js production build: passed.
 - npm audit and pip-audit: no known vulnerabilities reported.
 - PostgreSQL parser/static migration checks: passed.
-- Docker build was not run (Docker is absent).
+- GitHub Actions Docker image build passed; local Docker runtime startup was not exercised.
 
 ## Production blockers
 1. Vercel connector is disconnected; no frontend deployment or URL. Need Vercel connected and production domain to configure Auth allowlist/CORS and verify deployed site.
