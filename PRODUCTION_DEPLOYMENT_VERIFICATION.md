@@ -3,7 +3,7 @@
 Updated: 2026-12-11
 Repository: `mwebidouglas08-netizen/bot`
 Production frontend URL: <https://bot-phi-blond.vercel.app/>
-Merged baseline: `599c8ddfaa9febc00a58047658bfb31c5dbc5655` (PR #7)
+Verified production merge: `38e7cb9870607145bbb688144a8469212b90ae86` (PR #8)
 Active work branch: `arena/849c16b7-bot`
 
 This report separates production observations obtained through the connected Vercel/Supabase connectors from local tests and authenticated workflows not yet run. A healthy platform or passing local test is not evidence that authenticated import, browser Realtime or historical simulation has run.
@@ -12,9 +12,12 @@ This report separates production observations obtained through the connected Ver
 
 | Area | Status | Evidence / boundary |
 |---|---|---|
-| Production deployment baseline | **Verified via Vercel connector** | Production deployment is `READY`/`PROMOTED` at merged commit `599c8dd`; this branch work is not yet deployed. |
+| Production deployment baseline | **Production verified via Vercel connector** | Deployment `dpl_6mSj7XiCuemiDVgGJrBckwXUwhv9` is `READY`/`PROMOTED`, alias assigned, Git SHA exactly `38e7cb9870607145bbb688144a8469212b90ae86`. |
+| Production HTTP/API response checks | **Not verified from this sandbox** | Vercel connector confirms deployment metadata, not arbitrary HTTP responses; outbound access here does not permit direct calls to Vercel. See production limits below. |
+| Import UI at production SHA | **Deployed by source SHA; browser confirmation pending** | PR #8's ready/promoted deployment is exactly the commit containing the importer UI. No authenticated browser session or direct page interaction was available to confirm the control renders. |
 | Supabase health, migration baseline and empty database | **Production verified via connector** | DB/Auth/REST/Realtime report `ACTIVE_HEALTHY`; 12 migrations recorded; `rounds=0`, multiplier values=0, no source rows, `simulation_sessions=0`. |
 | Deployed RLS policy definitions | **Production verified via read-only catalog query** | Fairness reads require owner UID; simulation sessions/bets select and insert policies are owner-scoped. Two-user token-level behavior remains untested. |
+| Dedicated staging environment and test accounts | **Externally blocked** | Connected Supabase listing shows no branches for the active BOT project; no dedicated staging URL or test-user tokens were supplied. No production-user testing performed. |
 | Import request contract and role gates | **Locally inspected** | `backend/app/api/routes/rounds.py`, `backend/app/schemas/common.py`; details below. |
 | CSV/JSON import preparation | **Implemented and production-build checked locally** | Browser-side preview, per-row checks, valid-row submission and post-import dashboard refresh. |
 | Local backend auth/import tests | **Locally tested** | `39 passed, 2 skipped`; skips are opt-in Supabase tests with no credentials. |
@@ -60,7 +63,7 @@ python -m pytest -q tests/test_authenticated_production.py
 
 Provision three dedicated Supabase Auth accounts in the staging project: one operator/admin and two ordinary users. Use the application's approved role-provisioning process for the admin; keep the two test users ordinary. Obtain short-lived access tokens by signing in those users through Supabase Auth. Supply secrets through the CI secret store or a local shell session, never in chat, source control, URLs, command-line arguments, test output or shared `.env` files. If staging roles cannot be assigned through the approved operator path, stop and request an authorized project owner; do not use the service-role key from tests or weaken RLS. The suite does not prove RLS in production unless run with production URLs/accounts; production execution is not authorized or reported here.
 
-Current production connector evidence (2026-12-11): Vercel reports the main deployment `READY`/`PROMOTED` at `599c8dd` (the edits in this branch are not deployed). Supabase reports DB/Auth/REST/Realtime services `ACTIVE_HEALTHY`; these service checks do not verify the app's authenticated Realtime channel. Read-only DB queries show 0 rounds, 0 multipliers, no `source_type` rows and 0 simulation sessions. Supabase migration history contains all 12 migration versions in this repository through `20261211120007`. Read-only `pg_policies` inspection shows owner predicates on `fairness_records`, `simulation_sessions` and `simulation_bets`; actual cross-user JWT/RLS behavior remains untested. Production import writes, auth workflow and two-user tests remain not run.
+Production verification snapshot (2026-12-11, post-merge): Vercel reports deployment `dpl_6mSj7XiCuemiDVgGJrBckwXUwhv9` as `READY`/`PROMOTED`, alias assigned, and Git SHA `38e7cb9870607145bbb688144a8469212b90ae86`, matching PR #8. The deployed source commit contains the CSV/JSON importer changes. A live browser session was not available to verify the dashboard control visually. Supabase reports DB/Auth/REST/Realtime services `ACTIVE_HEALTHY`; these service checks do not verify the app's authenticated Realtime channel. Read-only DB queries show 0 rounds, 0 multipliers, no `source_type` rows and 0 simulation sessions. Supabase migration history contains all 12 migration versions in this repository through `20261211120007`. Read-only `pg_policies` inspection shows owner predicates on `fairness_records`, `simulation_sessions` and `simulation_bets`; actual cross-user JWT/RLS behavior remains untested. No branches are listed for this active Supabase project and no dedicated staging accounts/tokens are available. Production HTTP endpoint behavior, import writes, admin login, authenticated UI interactions and two-user tests remain unverified. The connector exposes deployment metadata and database queries, not a production HTTP request tool; direct calls to the Vercel host were not attempted because this sandbox's outbound network policy does not allow that destination.
 
 ## Analytics and historical strategy workflow
 
