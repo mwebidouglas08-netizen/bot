@@ -5,13 +5,14 @@ import json
 from datetime import datetime
 from typing import List, Optional, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
 from ...database import get_db
 from ...models.models import Round, AuditLog
 from ...schemas.common import RoundCreate, RoundOut
-from ...security.auth import require_admin
+from ...security.auth import get_authenticated_user_context, require_admin
+from ...services.supabase_client import SupabaseUserClient
 from ...services.round_processor import RoundProcessor
 from ...services.round_schema import resolve_round_read_columns
 
@@ -116,7 +117,41 @@ def get_round(round_id: str, db: Session = Depends(get_db)):
 
 
 @router.post("/rounds/import", response_model=dict)
-def import_rounds(payload: List[RoundCreate], db: Session = Depends(get_db), user: dict = Depends(require_admin)):
+def import_rounds(
+    payload: List[RoundCreate],
+    db: Session = Depends(get_db),
+    user: dict = Depends(get_authenticated_user_context),
+):
+    round_columns = {column["name"] for column in inspect(db.get_bind()).get_columns("rounds")}
+    if "external_round_id" in round_columns:
+        if user.get("auth_provider") != "supabase" or user.get("role") not in {"operator", "admin"}:
+            raise HTTPException(status_code=403, detail="An authorized operator account is required for historical imports.")
+        if not payload or len(payload) > 5000:
+            raise HTTPException(status_code=400, detail="Provide 1 to 5000 historical rounds per import.")
+        try:
+            result = SupabaseUserClient(user["access_token"]).rpc(
+                "import_historical_rounds",
+                {
+                    "p_rounds": [
+                        {
+                            "external_round_id": row.round_id.strip(),
+                            "crash_multiplier": row.multiplier,
+                            "round_status": row.status,
+                            "source_timestamp": row.timestamp.isoformat() if row.timestamp else None,
+                            "payload": row.raw_payload or {},
+                        }
+                        for row in payload
+                    ]
+                },
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail="Historical import was rejected. Check the CSV values and operator authorization.") from exc
+        if not isinstance(result, dict):
+            raise HTTPException(status_code=502, detail="Supabase returned an invalid historical import result.")
+        return result
+
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin role required in local legacy mode")
     processor = RoundProcessor(db)
     created = 0
     updated = 0
@@ -125,7 +160,7 @@ def import_rounds(payload: List[RoundCreate], db: Session = Depends(get_db), use
             round_id=item.round_id,
             multiplier=item.multiplier,
             status=item.status,
-            source=item.source or "imported",
+            source="historical_import",
             timestamp=item.timestamp,
             raw_payload=item.raw_payload,
         )

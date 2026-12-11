@@ -142,7 +142,7 @@ class SimulationSummary(BaseModel):
 
 
 class SimulationResponse(BaseModel):
-    session_id: Optional[int]
+    session_id: Optional[str | int]
     summary: SimulationSummary
     bets: List[SimulationBetOut]
 

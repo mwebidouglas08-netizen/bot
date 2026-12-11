@@ -43,3 +43,36 @@ def test_generated_rounds_shape():
     r = generate_random_rounds(20, seed=1)
     assert len(r) == 20
     assert all(x >= 1.0 for x in r)
+
+
+def test_simulation_preserves_supplied_historical_round_identifiers():
+    cfg = {"name": "ids", "base_stake": 1, "cashout_target": 1.5, "max_rounds": 2,
+           "stop_loss": 20, "max_exposure": 20}
+    result = simulate_strategy(
+        multipliers=[2.0, 1.0],
+        strategy=cfg,
+        risk_limits=limits(),
+        starting_bankroll=20,
+        round_ids=["feed-round-a", "feed-round-b"],
+    )
+    assert [bet["round_id"] for bet in result["bets"]] == ["feed-round-a", "feed-round-b"]
+
+
+def test_monetary_results_use_decimal_cent_rounding():
+    cfg = {
+        "name": "decimal",
+        "base_stake": "0.10",
+        "cashout_target": "1.50",
+        "max_rounds": 1,
+        "stop_loss": 10,
+        "max_exposure": 10,
+    }
+    result = simulate_strategy(
+        multipliers=[2.0],
+        strategy=cfg,
+        risk_limits=limits(),
+        starting_bankroll=1.0,
+    )
+    assert result["bets"][0]["payout"] == 0.15
+    assert result["bets"][0]["profit"] == 0.05
+    assert result["bets"][0]["bankroll_after"] == 1.05

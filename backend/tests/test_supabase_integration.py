@@ -2,7 +2,7 @@ import pytest
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from app.services.supabase_client import SupabaseNotConfigured, SupabaseService
+from app.services.supabase_client import SupabaseNotConfigured, SupabaseService, SupabaseUserClient
 from app.services.supabase_worker_store import parse_timestamp, SupabaseWorkerStore
 
 
@@ -11,6 +11,30 @@ def test_service_requires_server_credentials(monkeypatch):
     monkeypatch.delenv("SUPABASE_SERVICE_ROLE_KEY", raising=False)
     with pytest.raises(SupabaseNotConfigured):
         SupabaseService()
+
+
+def test_user_client_forwards_bearer_jwt_for_rls(monkeypatch):
+    import httpx
+
+    calls = {}
+    class Response:
+        content = b'"session-id"'
+        def raise_for_status(self): pass
+        def json(self): return "session-id"
+
+    def post(url, **kwargs):
+        calls.update(url=url, **kwargs)
+        return Response()
+
+    monkeypatch.setenv("SUPABASE_URL", "https://project.supabase.co")
+    monkeypatch.setenv("SUPABASE_ANON_KEY", "publishable")
+    monkeypatch.delenv("NEXT_PUBLIC_SUPABASE_ANON_KEY", raising=False)
+    monkeypatch.setattr(httpx, "post", post)
+    client = SupabaseUserClient("verified-user-jwt")
+    assert client.rpc("save_simulation", {"p_simulation": {"session": {}, "bets": []}}) == "session-id"
+    assert calls["url"] == "https://project.supabase.co/rest/v1/rpc/save_simulation"
+    assert calls["headers"]["Authorization"] == "Bearer verified-user-jwt"
+    assert calls["headers"]["apikey"] == "publishable"
 
 
 def test_parse_timestamp_normalizes_utc():
