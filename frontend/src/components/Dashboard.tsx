@@ -68,12 +68,20 @@ export default function Dashboard(){
   const [fairnessResult,setFairnessResult]=useState<any>(null);
   const [fairnessRecords,setFairnessRecords]=useState<any[]>([]);
 
+  // import
+  const [importSource,setImportSource]=useState("historical_import");
+  const [importFile,setImportFile]=useState<File|null>(null);
+  const [importText,setImportText]=useState("");
+  const [importResult,setImportResult]=useState<any>(null);
+  const [importBusy,setImportBusy]=useState(false);
+  const [importSchema,setImportSchema]=useState<any>(null);
+
   // simulation form
   const [sim,setSim]=useState<any>({
     name:"conservative-fixed", base_stake:1, cashout_target:1.5, use_variable_cashout:false,
     variable_cashout_low:1.3, variable_cashout_high:2.0, stop_loss:50, stop_win:50, max_rounds:200,
     max_session_minutes:60, max_exposure:500, max_consecutive_losses:10, cooldown_after_loss:0,
-    martingale_multiplier:1.0, reset_stake_on_win:true, round_count:200, source:"stored", starting_bankroll:1000, seed:42
+    martingale_multiplier:1.0, reset_stake_on_win:true, round_count:200, source:"stored", source_filter:"historical_import", starting_bankroll:1000, seed:42
   });
   const [simResult,setSimResult]=useState<any>(null);
   const [sessions,setSessions]=useState<any[]>([]);
@@ -166,9 +174,15 @@ export default function Dashboard(){
         .on("postgres_changes", { event: "*", schema: "public", table: "rounds" }, () => {
           api.rounds(100).then(setRounds).catch((problem)=>reportError("Realtime round refresh",problem));
           api.analytics().then(setOverview).catch((problem)=>reportError("Realtime analytics refresh",problem));
+          api.distribution().then(setDist).catch((problem)=>reportError("Realtime distribution refresh",problem));
+          // refresh current history page when visible
+          setHistoryPage((p)=>p);
         })
         .on("postgres_changes", { event: "*", schema: "public", table: "simulation_sessions" }, () => {
           api.sessions().then(setSessions).catch((problem)=>reportError("Realtime session refresh",problem));
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "fairness_records" }, () => {
+          api.fairnessRecords().then(setFairnessRecords).catch((problem)=>reportError("Realtime fairness refresh",problem));
         })
         .subscribe((status) => { if (!disposed) setRealtimeStatus(status.toLowerCase()); });
     } catch (problem) { queueMicrotask(() => { if (!disposed) { setRealtimeStatus("unavailable"); reportError("Realtime",problem); } }); }
@@ -243,6 +257,39 @@ export default function Dashboard(){
     }catch(err:any){ setError(err.message); }
   }
 
+  async function loadImportSchema(){
+    try{ setImportSchema(await api.importSchema()); }catch(err:any){ reportError("Import schema", err); }
+  }
+
+  async function submitImport(e:any){
+    e.preventDefault(); setError(""); setImportResult(null);
+    if(!authed){ setError("Sign in with an admin account before importing rounds."); return; }
+    setImportBusy(true);
+    try{
+      let result:any;
+      if(importFile){
+        result = await api.importRoundsFile(importFile, importSource);
+      } else {
+        const text = importText.trim();
+        if(!text) throw new Error("Paste JSON/CSV content or choose a file.");
+        let rows:any;
+        if(text.startsWith("{") || text.startsWith("[")){
+          rows = JSON.parse(text);
+          if(Array.isArray(rows)) result = await api.importRounds(rows.map((r:any)=> ({...r, source: r.source || importSource})));
+          else if(Array.isArray(rows.rounds)) result = await api.importRounds(rows.rounds.map((r:any)=> ({...r, source: r.source || importSource})));
+          else throw new Error("JSON must be an array of rounds or an object with a rounds array.");
+        } else {
+          // CSV text -> file-like upload path via blob
+          const blob = new File([text], "rounds.csv", {type:"text/csv"});
+          result = await api.importRoundsFile(blob, importSource);
+        }
+      }
+      setImportResult(result);
+      await refreshAll();
+    }catch(err:any){ setError(err.message); }
+    finally{ setImportBusy(false); }
+  }
+
   async function runSimulation(e:any){
     e.preventDefault(); setError("");
     try{
@@ -255,8 +302,12 @@ export default function Dashboard(){
           max_consecutive_losses:Number(sim.max_consecutive_losses), cooldown_after_loss:Number(sim.cooldown_after_loss),
           martingale_multiplier:Number(sim.martingale_multiplier), reset_stake_on_win: !!sim.reset_stake_on_win,
         },
-        round_count: Number(sim.round_count), source: sim.source, starting_bankroll: Number(sim.starting_bankroll),
-        seed: sim.seed===""?null:Number(sim.seed), save_session: true
+        round_count: Number(sim.round_count),
+        source: sim.source,
+        source_filter: sim.source==="stored" ? (sim.source_filter || null) : null,
+        starting_bankroll: Number(sim.starting_bankroll),
+        seed: sim.seed===""?null:Number(sim.seed),
+        save_session: true
       };
       const r = await api.simulate(payload); setSimResult(r); setSessions(await api.sessions());
     }catch(err:any){ setError(err.message); }
@@ -368,6 +419,46 @@ export default function Dashboard(){
         {tab==="history" && (
           <section className="card history-panel">
             <div className="history-heading"><div><h3 className="font-semibold">Round History</h3><p>Filter stored observations by provenance, multiplier and date. Values reflect recorded data only.</p></div><button className="btn-muted" type="button" onClick={()=>downloadRoundCsv(historyRows)} disabled={!historyRows.length}>Export current page CSV</button></div>
+
+            <div className="card" style={{marginBottom:12}}>
+              <div className="flex items-center justify-between gap-3 mb-2 flex-wrap">
+                <div>
+                  <h4 className="font-semibold">Import genuine historical rounds</h4>
+                  <p className="text-xs text-slate-400">Admin-only. Upload CSV/JSON or paste JSON. Duplicates are skipped; invalid rows are reported. No synthetic data is generated.</p>
+                </div>
+                <button className="btn-muted" type="button" onClick={()=>void loadImportSchema()}>View import schema</button>
+              </div>
+              {!authed && <div className="text-xs text-amber-300 mb-3">Sign in with an admin Supabase account to import records.</div>}
+              <form onSubmit={submitImport} className="grid md:grid-cols-2 gap-3">
+                <Field label="Source label">
+                  <select className="input" value={importSource} onChange={e=>setImportSource(e.target.value)}>
+                    <option value="historical_import">historical_import</option>
+                    <option value="authorized_live">authorized_live</option>
+                    <option value="unknown">unknown</option>
+                  </select>
+                </Field>
+                <Field label="CSV/JSON file">
+                  <input className="input" type="file" accept=".csv,.json,application/json,text/csv" onChange={e=>setImportFile(e.target.files?.[0]||null)} />
+                </Field>
+                <label className="block md:col-span-2">
+                  <span className="label">Or paste JSON / CSV</span>
+                  <textarea className="input" style={{minHeight:120, fontFamily:"ui-monospace, SFMono-Regular, monospace"}} value={importText} onChange={e=>setImportText(e.target.value)} placeholder='[{"round_id":"123","multiplier":1.87,"timestamp":"2026-01-01T00:00:00Z"}]' />
+                </label>
+                <div className="md:col-span-2 flex items-center gap-3 flex-wrap">
+                  <button className="btn" type="submit" disabled={importBusy || !authed}>{importBusy?"Importing…":"Import rounds"}</button>
+                  <span className="text-xs text-slate-400">Required: round_id. Recommended: multiplier, timestamp.</span>
+                </div>
+              </form>
+              {importResult && (
+                <div className="mt-3 text-sm space-y-2">
+                  <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+                    <KV k="Received" v={importResult.received}/><KV k="Imported" v={importResult.imported}/><KV k="Duplicates" v={importResult.duplicates}/><KV k="Rejected" v={importResult.rejected}/><KV k="Processed" v={`${importResult.progress?.processed ?? importResult.received}/${importResult.progress?.total ?? importResult.received}`}/>
+                  </div>
+                  {Array.isArray(importResult.errors) && importResult.errors.length>0 && <pre className="text-xs bg-slate-950 p-3 rounded-lg overflow-auto max-h-40">{JSON.stringify(importResult.errors.slice(0,20), null, 2)}</pre>}
+                </div>
+              )}
+              {importSchema && <pre className="mt-3 text-xs bg-slate-950 p-3 rounded-lg overflow-auto max-h-56">{JSON.stringify(importSchema, null, 2)}</pre>}
+            </div>
             <div className="history-filters">
               <Field label="Search round ID"><input className="input" value={historySearch} onChange={(event)=>{setHistorySearch(event.target.value);setHistoryPage(0);}} placeholder="Search round identifier" /></Field>
               <Field label="Source"><select className="input" value={historySource} onChange={(event)=>{setHistorySource(event.target.value);setHistoryPage(0);}}><option value="">All sources</option><option value="imported">Imported</option><option value="historical_import">Historical import</option><option value="authorized_live">Authorized live</option><option value="simulated">Simulated</option><option value="simulation">Simulation</option></select></Field>
@@ -451,8 +542,17 @@ export default function Dashboard(){
                 <Field label="Strategy name"><input className="input" value={sim.name} onChange={e=>setSim({...sim,name:e.target.value})}/></Field>
                 <Field label="Data source">
                   <select className="input" value={sim.source} onChange={e=>setSim({...sim,source:e.target.value})}>
-                    <option value="stored">stored rounds</option>
-                    <option value="generated">generated simulated</option>
+                    <option value="stored">stored imported/authorized rounds</option>
+                    <option value="provided">provided multiplier list (manual)</option>
+                  </select>
+                </Field>
+                <Field label="Stored source filter">
+                  <select className="input" value={sim.source_filter||""} onChange={e=>setSim({...sim,source_filter:e.target.value})} disabled={sim.source!=="stored"}>
+                    <option value="">all stored sources</option>
+                    <option value="historical_import">historical_import</option>
+                    <option value="authorized_live">authorized_live</option>
+                    <option value="simulation">simulation (labeled)</option>
+                    <option value="unknown">unknown</option>
                   </select>
                 </Field>
                 <Field label="Base stake"><input type="number" step="0.01" className="input" value={sim.base_stake} onChange={e=>setSim({...sim,base_stake:e.target.value})}/></Field>

@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import json
 from collections import Counter
@@ -51,8 +51,6 @@ def _table_columns(db: Session, table: str) -> set[str]:
 
 @router.get("/analytics/overview")
 def overview(db: Session = Depends(get_db)):
-    # The deployed Supabase schema uses domain-specific column names and UUIDs;
-    # querying the legacy ORM models here generated SQL for nonexistent columns.
     rounds = _round_values(db, 500)
     total = db.execute(text("SELECT count(*) FROM rounds")).scalar_one()
     latest = rounds[0] if rounds else None
@@ -65,26 +63,78 @@ def overview(db: Session = Depends(get_db)):
 
     session_columns = _table_columns(db, "simulation_sessions")
     if "net_result" in session_columns:
+        has_wins = "total_wins" in session_columns
+        has_losses = "total_losses" in session_columns
+        has_metadata = "metadata" in session_columns
+        select = [
+            "CAST(id AS TEXT) AS id",
+            "net_result",
+            "initial_balance" if "initial_balance" in session_columns else "NULL AS initial_balance",
+            "total_bets" if "total_bets" in session_columns else "0 AS total_bets",
+            "status" if "status" in session_columns else "'completed' AS status",
+            "started_at" if "started_at" in session_columns else "NULL AS started_at",
+            "total_wins" if has_wins else "NULL AS total_wins",
+            "total_losses" if has_losses else "NULL AS total_losses",
+            "metadata" if has_metadata else "'{}' AS metadata",
+        ]
         sessions = db.execute(
-            text("SELECT net_result FROM simulation_sessions ORDER BY started_at DESC, id DESC LIMIT 20")
-        ).mappings()
+            text(f"SELECT {', '.join(select)} FROM simulation_sessions ORDER BY started_at DESC, id DESC LIMIT 20")
+        ).mappings().all()
         sim_net = sum(float(row["net_result"] or 0) for row in sessions)
+        recent_simulations = []
+        for row in sessions:
+            metadata = row["metadata"] or {}
+            if isinstance(metadata, str):
+                try: metadata = json.loads(metadata)
+                except ValueError: metadata = {}
+            summary = metadata.get("summary", {}) if isinstance(metadata, dict) else {}
+            net_result = float(row["net_result"] or 0)
+            initial_balance = float(row["initial_balance"] or 0)
+            roi = summary.get("roi_percent")
+            if roi is None and initial_balance > 0:
+                roi = round((net_result / initial_balance * 100), 4)
+            recent_simulations.append({
+                "id": row["id"],
+                "strategy_name": (metadata.get("strategy_name") if isinstance(metadata, dict) else None) or "Simulation",
+                "net_result": net_result,
+                "roi_percent": roi,
+                "bets_placed": row["total_bets"],
+                "wins": row["total_wins"],
+                "losses": row["total_losses"],
+                "created_at": _as_iso(row["started_at"]),
+                "status": row["status"],
+            })
     else:
         sessions = db.execute(
-            text("SELECT summary_json FROM simulation_sessions ORDER BY id DESC LIMIT 20")
-        ).mappings()
+            text("SELECT id, summary_json, strategy_name, rounds_simulated, created_at, status FROM simulation_sessions ORDER BY id DESC LIMIT 20")
+        ).mappings().all()
         sim_net = 0.0
+        recent_simulations = []
         for session in sessions:
             try:
                 summary = json.loads(session["summary_json"]) if session["summary_json"] else {}
-                sim_net += float(summary.get("net_result", 0.0))
             except (TypeError, ValueError):
-                continue
+                summary = {}
+            sim_net += float(summary.get("net_result", 0.0))
+            recent_simulations.append({
+                "id": session["id"],
+                "strategy_name": session["strategy_name"],
+                "net_result": summary.get("net_result"),
+                "roi_percent": summary.get("roi_percent"),
+                "bets_placed": summary.get("bets_placed"),
+                "wins": summary.get("wins"),
+                "losses": summary.get("losses"),
+                "created_at": _as_iso(session["created_at"]),
+                "status": session["status"],
+            })
 
     fairness_verified = db.execute(
         text("SELECT count(*) FROM fairness_records WHERE verification_status = 'VERIFIED'")
     ).scalar_one()
     fairness_total = db.execute(text("SELECT count(*) FROM fairness_records")).scalar_one()
+    fairness_pending = db.execute(
+        text("SELECT count(*) FROM fairness_records WHERE verification_status = 'INSUFFICIENT_DATA'")
+    ).scalar_one()
     event_columns = _table_columns(db, "monitoring_events")
     if "received_at" in event_columns:
         recent_events = db.execute(
@@ -132,6 +182,8 @@ def overview(db: Session = Depends(get_db)):
         "simulation_net_last_20": round(sim_net, 2),
         "fairness_verified": fairness_verified,
         "fairness_total": fairness_total,
+        "fairness_pending": fairness_pending,
+        "recent_simulations": recent_simulations,
         "recent_events": [
             {
                 "id": event["id"],
