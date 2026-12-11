@@ -5,14 +5,15 @@ import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timezone
+from uuid import UUID, uuid4
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .config import get_settings
-from .database import Base, engine, SessionLocal
+from .database import Base, DatabaseUnavailableError, engine, SessionLocal
 from .models import models  # noqa: F401
 from .models.models import Round, MonitoringEvent
 from .security.auth import ensure_admin_user
@@ -89,23 +90,27 @@ async def ws_publisher(stop_event: asyncio.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if os.getenv("VERCEL") == "1":
-        # Vercel functions are request-scoped: do not run the long-lived monitor,
-        # WebSocket publisher, local schema bootstrap, or default-admin bootstrap here.
-        # Apply schema changes externally and run any worker on a persistent host.
-        app.state.monitor_task = None
-        app.state.ws_task = None
+    settings = get_settings()
+    app.state.monitor_task = None
+    app.state.ws_task = None
+
+    # Hosted environments never create or mutate schema on application startup.
+    # The continuous monitor is a separate persistent-worker responsibility.
+    if os.getenv("VERCEL") == "1" or settings.app_env.lower() == "production":
         yield
         return
 
-    Base.metadata.create_all(bind=engine)
-    ensure_admin_user()
-    stop_event = asyncio.Event()
-    app.state.stop_event = stop_event
-    app.state.monitor_task = asyncio.create_task(monitor_loop(stop_event))
-    app.state.ws_task = asyncio.create_task(ws_publisher(stop_event))
+    if engine is not None:
+        Base.metadata.create_all(bind=engine)
+        ensure_admin_user()
+        stop_event = asyncio.Event()
+        app.state.stop_event = stop_event
+        app.state.monitor_task = asyncio.create_task(monitor_loop(stop_event))
+        app.state.ws_task = asyncio.create_task(ws_publisher(stop_event))
     yield
-    stop_event.set()
+    stop_event = getattr(app.state, "stop_event", None)
+    if stop_event:
+        stop_event.set()
     for name in ("monitor_task", "ws_task"):
         task = getattr(app.state, name, None)
         if task:
@@ -123,8 +128,40 @@ app.add_middleware(
     allow_origins=settings.cors_origin_list or ["http://localhost:3000"],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
+
+
+@app.exception_handler(DatabaseUnavailableError)
+async def database_unavailable_handler(request: Request, exc: DatabaseUnavailableError):
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "unavailable",
+            "detail": str(exc),
+            "request_id": getattr(request.state, "request_id", None),
+        },
+        headers={"Retry-After": "5"},
+    )
+
+
+@app.middleware("http")
+async def request_metadata(request: Request, call_next):
+    try:
+        request_id = str(UUID(request.headers.get("X-Request-ID", "")))
+    except (ValueError, TypeError):
+        request_id = str(uuid4())
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    if settings.app_env.lower() == "production":
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+    return response
+
 
 # basic rate limit dependency on API routes
 app.router.dependencies.append(Depends(rate_limit_dependency))

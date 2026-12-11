@@ -27,7 +27,7 @@ def verify(payload: FairnessVerifyRequest, db: Session = Depends(get_db)):
                 multiplier=result.recorded_multiplier,
                 status="completed",
                 source="fairness_verification",
-                raw_payload=json.dumps(payload.model_dump(), default=str),
+                raw_payload=json.dumps({"verification_status": result.verification_status}),
             )
             db.add(existing_round)
             db.flush()
@@ -35,13 +35,14 @@ def verify(payload: FairnessVerifyRequest, db: Session = Depends(get_db)):
         if not rec:
             rec = FairnessRecord(round_id=result.round_id)
             db.add(rec)
-        rec.server_seed = payload.server_seed
+        # Do not persist seed preimages or unverified caller-provided derivation inputs.
+        rec.server_seed = None
         rec.server_seed_hash = result.server_seed_hash
-        rec.client_seeds_json = json.dumps(payload.client_seeds or [])
-        rec.nonce = payload.nonce
-        rec.combined_hash = result.combined_hash
-        rec.hex_value = result.hex_value
-        rec.decimal_value = result.decimal_value
+        rec.client_seeds_json = json.dumps([])
+        rec.nonce = None
+        rec.combined_hash = None
+        rec.hex_value = None
+        rec.decimal_value = None
         rec.calculated_multiplier = result.calculated_multiplier
         rec.recorded_multiplier = result.recorded_multiplier
         rec.algorithm = result.algorithm
@@ -83,7 +84,7 @@ def check_commitment(payload: dict, db: Session = Depends(get_db)):
     valid = computed == server_seed_hash
     rec = ServerSeedCommitment(
         server_seed_hash=server_seed_hash,
-        server_seed=server_seed,
+        server_seed=None,
         source=payload.get("source") or "manual",
         verified=valid,
         notes="Commitment matches SHA-256(server_seed)." if valid else "Commitment mismatch.",
@@ -100,7 +101,6 @@ def list_commitments(limit: int = 100, db: Session = Depends(get_db)):
         {
             "id": r.id,
             "server_seed_hash": r.server_seed_hash,
-            "server_seed": r.server_seed,
             "verified": r.verified,
             "source": r.source,
             "notes": r.notes,

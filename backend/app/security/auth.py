@@ -8,6 +8,9 @@ import hmac
 import secrets
 import base64
 import json
+import urllib.error
+import urllib.request
+from urllib.parse import quote
 
 import jwt
 from fastapi import Depends, HTTPException, status
@@ -48,6 +51,8 @@ def verify_password(password: str, stored: str) -> bool:
 
 def create_access_token(subject: str, role: str) -> str:
     settings = get_settings()
+    if settings.app_env.lower() == "production" and len(settings.secret_key.encode("utf-8")) < 32:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Application authentication is not configured securely")
     now = datetime.now(timezone.utc)
     payload = {
         "sub": subject,
@@ -60,6 +65,8 @@ def create_access_token(subject: str, role: str) -> str:
 
 def decode_token(token: str) -> dict:
     settings = get_settings()
+    if settings.app_env.lower() == "production" and len(settings.secret_key.encode("utf-8")) < 32:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Application authentication is not configured securely")
     return jwt.decode(token, settings.secret_key, algorithms=[settings.jwt_algorithm])
 
 
@@ -82,12 +89,57 @@ def ensure_admin_user() -> None:
         db.close()
 
 
+def _validate_supabase_access_token(token: str, base_url: str, anon_key: str) -> dict:
+    request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/auth/v1/user",
+        headers={"apikey": anon_key, "Authorization": f"Bearer {token}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            user = json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as error:
+        if error.code in (400, 401, 403):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired Supabase session") from None
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Authentication service is unavailable") from None
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Authentication service is unavailable") from None
+    user_id = user.get("id")
+    if not isinstance(user_id, str) or not user_id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Supabase session")
+    # Never trust app_metadata/user_metadata roles or browser-supplied claims.
+    # Read the server-maintained profile role using the same user JWT, so Postgres
+    # RLS scopes this lookup to the authenticated user's own profile.
+    role = "user"
+    profile_request = urllib.request.Request(
+        f"{base_url.rstrip('/')}/rest/v1/profiles?id=eq.{quote(user_id, safe='')}&select=role",
+        headers={"apikey": anon_key, "Authorization": f"Bearer {token}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(profile_request, timeout=5) as response:
+            profiles = json.loads(response.read().decode("utf-8"))
+        if isinstance(profiles, list) and profiles and profiles[0].get("role") in {"user", "operator", "admin"}:
+            role = profiles[0]["role"]
+    except Exception:
+        # Authentication remains valid, but privilege elevation fails closed.
+        pass
+    return {"username": user.get("email") or user_id, "role": role, "user_id": user_id, "auth_provider": "supabase"}
+
+
 def get_current_user(credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme)) -> dict:
     if credentials is None or not credentials.credentials:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing authentication token")
     token = credentials.credentials
+    settings = get_settings()
+    if settings.supabase_url and settings.supabase_anon_key:
+        return _validate_supabase_access_token(token, settings.supabase_url, settings.supabase_anon_key)
+    if settings.app_env.lower() == "production":
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Supabase authentication is not configured")
     try:
         payload = decode_token(token)
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token")
     username = payload.get("sub")

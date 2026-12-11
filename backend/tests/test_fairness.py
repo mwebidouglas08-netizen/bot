@@ -1,65 +1,50 @@
-
 from app.services.fairness_verifier import verify_fairness, sha256_hex
 
 
-def test_sha256_commitment_valid():
-    server_seed = "Wmaw8cebUPRHTrDYzOvs8dHFISMcRlwhkO73MEsq"
-    commitment = sha256_hex(server_seed)
-    res = verify_fairness({
-        "server_seed": server_seed,
-        "server_seed_hash": commitment,
-        "algorithm": "insufficient_data",
-    })
-    assert res.server_seed_commitment_valid is True
-
-
-def test_sha256_commitment_invalid():
-    res = verify_fairness({
-        "server_seed": "secret",
-        "server_seed_hash": "0" * 64,
-        "algorithm": "insufficient_data",
-    })
-    assert res.server_seed_commitment_valid is False
-
-
-def test_spribe_style_multiplier_matches_sample_decimal():
-    # Sample from user: decimal 4044265310862848 => 9.51x with 3% edge.
-    res = verify_fairness({
-        "round_id": "5697476",
-        "server_seed": "Wmaw8cebUPRHTrDYzOvs8dHFISMcRlwhkO73MEsq",
-        "client_seeds": ["05cd58a4bb9f1964dfb9", "afeabb905240cf1147f8", "326d2b0664554bbef941"],
+def test_matching_sha256_commitment_is_not_crash_outcome_verification():
+    seed = "example-revealed-seed"
+    result = verify_fairness({
+        "round_id": "round-1",
+        "server_seed": seed,
+        "server_seed_hash": sha256_hex(seed),
         "hex_value": "e5e3ce53b3e00",
         "decimal_value": "4044265310862848",
         "recorded_multiplier": 9.51,
         "algorithm": "spribe_sha512_52bit_3pct",
-        "house_edge_percent": 3.0,
     })
-    assert res.calculated_multiplier == 9.51
-    assert res.matches_recorded is True
-    assert res.verification_status in ("VERIFIED", "CALCULATED")
+
+    assert result.server_seed_commitment_valid is True
+    assert result.verification_status == "INSUFFICIENT_DATA"
+    assert result.calculated_multiplier is None
+    assert result.matches_recorded is None
+    assert "commitment equality" in result.verification_notes.lower()
 
 
-def test_invalid_hex():
-    res = verify_fairness({
-        "hex_value": "zzzz",
-        "algorithm": "spribe_sha512_52bit_3pct",
+def test_mismatching_seed_commitment_fails_commitment_check_only():
+    result = verify_fairness({
+        "server_seed": "example-revealed-seed",
+        "server_seed_hash": "0" * 64,
+        "algorithm": "insufficient_data",
     })
-    assert res.calculated_multiplier is None
-    assert "invalid" in res.verification_notes.lower() or res.verification_status in ("INSUFFICIENT_DATA", "PARTIAL")
+
+    assert result.server_seed_commitment_valid is False
+    assert result.verification_status == "FAILED"
+    assert result.calculated_multiplier is None
 
 
-def test_missing_inputs_returns_insufficient_data():
-    res = verify_fairness({"algorithm": "auto"})
-    assert res.verification_status == "INSUFFICIENT_DATA"
-
-
-def test_mismatch_recorded_multiplier():
-    res = verify_fairness({
+def test_caller_supplied_hex_does_not_prove_multiplier():
+    result = verify_fairness({
         "hex_value": "e5e3ce53b3e00",
-        "recorded_multiplier": 2.0,
+        "decimal_value": "4044265310862848",
+        "recorded_multiplier": 9.51,
         "algorithm": "spribe_sha512_52bit_3pct",
-        "house_edge_percent": 3.0,
     })
-    assert res.calculated_multiplier == 9.51
-    assert res.matches_recorded is False
-    assert res.verification_status == "MISMATCH"
+
+    assert result.calculated_multiplier is None
+    assert result.matches_recorded is None
+    assert result.verification_status == "INSUFFICIENT_DATA"
+
+
+def test_empty_evidence_returns_insufficient_data():
+    result = verify_fairness({"algorithm": "auto"})
+    assert result.verification_status == "INSUFFICIENT_DATA"

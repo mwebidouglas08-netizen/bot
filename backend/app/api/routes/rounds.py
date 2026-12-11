@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
+from typing import List, Optional, Literal
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.orm import Session
 
 from ...database import get_db
@@ -18,15 +18,47 @@ router = APIRouter()
 
 @router.get("/rounds", response_model=List[RoundOut])
 def list_rounds(
+    response: Response,
     limit: int = Query(default=100, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
-    source: Optional[str] = None,
+    source: Optional[str] = Query(default=None, max_length=64),
+    search: Optional[str] = Query(default=None, max_length=128),
+    min_multiplier: Optional[float] = Query(default=None, ge=1),
+    max_multiplier: Optional[float] = Query(default=None, ge=1),
+    start_at: Optional[datetime] = None,
+    end_at: Optional[datetime] = None,
+    sort: Literal["newest", "oldest", "multiplier_desc", "multiplier_asc"] = "newest",
     db: Session = Depends(get_db),
 ):
+    if min_multiplier is not None and max_multiplier is not None and min_multiplier > max_multiplier:
+        raise HTTPException(status_code=422, detail="min_multiplier cannot exceed max_multiplier")
+    if start_at is not None and end_at is not None and start_at > end_at:
+        raise HTTPException(status_code=422, detail="start_at cannot be later than end_at")
     q = db.query(Round)
     if source:
         q = q.filter(Round.source == source)
-    rows = q.order_by(Round.timestamp.desc(), Round.id.desc()).offset(offset).limit(limit).all()
+    if search:
+        q = q.filter(Round.round_id.contains(search, autoescape=True))
+    if min_multiplier is not None:
+        q = q.filter(Round.multiplier >= min_multiplier)
+    if max_multiplier is not None:
+        q = q.filter(Round.multiplier <= max_multiplier)
+    if start_at is not None:
+        q = q.filter(Round.timestamp >= start_at)
+    if end_at is not None:
+        q = q.filter(Round.timestamp <= end_at)
+    total = q.count()
+    if sort == "oldest":
+        ordering = (Round.timestamp.asc(), Round.id.asc())
+    elif sort == "multiplier_desc":
+        ordering = (Round.multiplier.desc().nullslast(), Round.timestamp.desc(), Round.id.desc())
+    elif sort == "multiplier_asc":
+        ordering = (Round.multiplier.asc().nullsfirst(), Round.timestamp.desc(), Round.id.desc())
+    else:
+        ordering = (Round.timestamp.desc(), Round.id.desc())
+    rows = q.order_by(*ordering).offset(offset).limit(limit).all()
+    response.headers["X-Total-Count"] = str(total)
+    response.headers["Access-Control-Expose-Headers"] = "X-Total-Count, X-Request-ID"
     return rows
 
 

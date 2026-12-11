@@ -72,6 +72,11 @@ def test_login_and_import_rounds_and_list():
     ids = [x["round_id"] for x in r2.json()]
     assert "r1" in ids and "r2" in ids
 
+    filtered = client.get("/api/rounds?search=r1&limit=10&offset=0")
+    assert filtered.status_code == 200
+    assert [row["round_id"] for row in filtered.json()] == ["r1"]
+    assert filtered.headers["x-total-count"] == "1"
+
 
 def test_fairness_verify_endpoint():
     r = client.post("/api/fairness/verify", json={
@@ -86,8 +91,9 @@ def test_fairness_verify_endpoint():
     })
     assert r.status_code == 200
     body = r.json()
-    assert body["calculated_multiplier"] == 9.51
-    assert body["matches_recorded"] is True
+    assert body["calculated_multiplier"] is None
+    assert body["matches_recorded"] is None
+    assert body["verification_status"] == "INSUFFICIENT_DATA"
 
 
 def test_simulation_endpoint():
