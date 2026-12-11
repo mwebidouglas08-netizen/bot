@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     admin_password: str = "change-me-strong-password"
     # None means: use local SQLite only outside Vercel; production never infers a DB.
     database_url: str | None = None
+    supabase_db_url: str = ""
+    postgres_url: str = ""
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     log_level: str = "INFO"
 
@@ -46,6 +48,15 @@ class Settings(BaseSettings):
         # production without making missing secrets prevent liveness diagnostics.
         if os.getenv("VERCEL") == "1" and not os.getenv("APP_ENV"):
             self.app_env = "production"
+        # Accept common platform/Supabase aliases when DATABASE_URL is not set.
+        if not self.database_url:
+            for candidate in (self.supabase_db_url, self.postgres_url, os.getenv("SUPABASE_DB_URL", ""), os.getenv("POSTGRES_URL", ""), os.getenv("POSTGRES_PRISMA_URL", ""), os.getenv("DATABASE_URL_UNPOOLED", "")):
+                if candidate and candidate.strip():
+                    self.database_url = candidate.strip()
+                    break
+        # Normalize postgres:// for SQLAlchemy.
+        if self.database_url and self.database_url.startswith("postgres://"):
+            self.database_url = "postgresql://" + self.database_url[len("postgres://"):]
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
