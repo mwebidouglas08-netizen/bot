@@ -1,112 +1,71 @@
 # Aviator Analysis Platform
 
-Existing Aviator round monitoring, fairness verification, and strategy simulation platform built from local compiled Aviator bundle inspection. Supabase project BOT is active and its schema/RLS migrations and Edge Functions are installed. Vercel and worker deployment plus end-to-end Auth/Realtime/API cutover are still incomplete; this is not yet production-ready.
+An existing FastAPI + Next.js application for historical round analysis, fairness evidence review, strategy simulation and risk controls. This repository is being remediated in place; it is not a replacement implementation.
 
-## Current integration status
-- Supabase schema/RLS migration files, SSR/browser clients, Auth UI, worker-side helper, and conservative fairness/health Edge Functions are present.
-- Existing FastAPI/SQLAlchemy dashboard remains available; full API/Auth/data cutover is pending.
-- Backend tests (18), frontend lint/typecheck/build and static migration checks passed locally. Hosted DB/RLS/Realtime, Docker, worker, and cloud deployments were not verified.
-- Real-money execution is disabled. No authorized operator API was provided.
+> **Production status: NOT READY.** The Vercel production alias returned HTTP 500 in an audit on 2026-12-11. Vercel project metadata reports a ready deployment, but the project environment inventory is empty and API health could not be fetched. Supabase project BOT (`lxczixbtysnqklocrqjk`, `eu-west-1`) is active, but the hosted schema does not match the legacy ORM, its app tables were empty at inspection, and Realtime DB/replication connectivity was false. See the audit artifacts below.
 
-See `SUPABASE_INTEGRATION_PLAN.md`, `AUDIT_REPORT.md`, `SECURITY_AUDIT.md`, `TEST_REPORT.md`, and `DEPLOYMENT.md` for exact readiness and blockers.
+## Safety and capability limits
 
-## What this is
-- FastAPI backend for round ingestion, fairness checks, risk-managed simulations, analytics, and WebSocket status.
-- Next.js dashboard for overview, live monitor, history, fairness verification, simulator, risk, analytics, logs, and settings.
-- PostgreSQL-ready persistence (SQLite default for local dev).
-- Docker/Docker Compose deployment.
+- No future crash prediction or guaranteed profit claims.
+- Historical results and simulation do not prove predictive advantage or future profit.
+- A SHA-256 seed commitment match proves only commitment equality, not that the crash outcome is correct.
+- No official Aviator algorithm specification and independent vectors have been obtained; outcome verification remains `INSUFFICIENT_DATA` where evidence is incomplete.
+- No authorized live data source/operator integration is available. Synthetic data must remain clearly labeled as simulation.
+- Real-money execution must remain disabled. No undocumented operator API or betting endpoint is used.
 
-## What this is NOT
-- Not a crash-point predictor.
-- Not a guaranteed-profit system.
-- Not an undocumented real-money betting bot.
-- Real-money execution is disabled and guarded by default.
+## Current status and evidence
 
-## Verified bundle findings (local evidence)
-Source inspected: `main.7fb4073b79ec5818.split (1).js` (compiled Aviator bundle).
+Production readiness is **not verified**. The production frontend returned HTTP 500. The missing Vercel `DATABASE_URL` predicts backend/API startup failure: config defaults to SQLite, which is explicitly rejected in the Vercel runtime, and the engine is initialized at import. This does not establish the root frontend document's HTTP 500 cause. No invocation stack trace was available; this is source-supported, not runtime-confirmed. Adding a database URL alone is unsafe because the current SQLAlchemy schema differs from the hosted Supabase schema.
 
-Verified indicators:
-- `webpackChunkng_aviator`
-- version `v4.2.116-hotfix-3`
-- SmartFox/SFS2X + `ExtensionRequest` usage
-- Round states: `Bet`/`Run`/`End` (`Ss.Bet=1, Run=2, End=3`)
-- Commands/responses include `bet`, `cashOut`, `cancelBet`, `roundFairnessResponse`, `serverSeedResponse`, `changeState`, `currentBetsInfo`, `updateCurrentBets`, `x` (crash)
-- Fairness fields shown: `serverSeed`, player seeds, `seedSHA256`, `partSeedHexNumber`, `partSeedDecimalNumber`, `result`
-- Client seed storage/generation present (`__av_gs`, random/manual seed)
+Past CI/build success is not current production acceptance. See:
 
-Fairness sample status:
-- The provided sample's decimal/hex and 52-bit crash formula with 3% edge can reproduce `9.51x` (plausible).
-- The full preimage/concatenation is **not independently proven** from the local bundle/sample alone.
-- The verifier therefore supports explicit algorithms and returns `INSUFFICIENT_DATA` when proof is missing. It does not guess.
+- [`PRODUCTION_AUDIT.md`](PRODUCTION_AUDIT.md) — source and hosted resource findings.
+- [`PRODUCTION_REMEDIATION_PLAN.md`](PRODUCTION_REMEDIATION_PLAN.md) — ordered gates, constraints, blockers.
+- [`FEATURE_IMPLEMENTATION_MATRIX.md`](FEATURE_IMPLEMENTATION_MATRIX.md) — honest capability status.
+- [`SECURITY_AUDIT.md`](SECURITY_AUDIT.md) — risks and tests still required.
+- [`PRODUCTION_TEST_REPORT.md`](PRODUCTION_TEST_REPORT.md) — executed production checks and acceptance decision.
+- [`PRODUCTION_ENVIRONMENT_REFERENCE.md`](PRODUCTION_ENVIRONMENT_REFERENCE.md) — environment responsibilities and secret handling.
+- [`DEVELOPMENT_STATUS.md`](DEVELOPMENT_STATUS.md) — current repository/provider status.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md), [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md).
 
-See `docs/ARCHITECTURE.md` and `DEVELOPMENT_STATUS.md`.
+## Local development (legacy backend path)
 
-## Project structure
-```text
-backend/                 FastAPI app, services, models, tests
-frontend/                Next.js dashboard
-docs/                    Architecture, deployment, user guide
-main.7fb4073b79ec5818.split (1).js  Original inspected bundle (evidence)
-docker-compose.yml
-.env.example
-```
+The current local SQLite/API path supports development but is **not** proof of compatibility with the hosted Supabase database.
 
-## Quick start (local)
-### 1) Backend
-```powershell
+```bash
 cd backend
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+# activate the environment for your shell
 pip install -r requirements.txt
-set DATABASE_URL=sqlite:///./data/aviator.db
-set ADMIN_USERNAME=admin
-set ADMIN_PASSWORD=change-me-strong-password
-set SECRET_KEY=change-me-in-production
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+DATABASE_URL=sqlite:///./data/aviator.db uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### 2) Frontend
-```powershell
+In another shell:
+
+```bash
 cd frontend
 npm install
-set NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
-set NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws/live
-npm run dev
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 npm run dev
 ```
 
-Open http://localhost:3000 (API docs at http://localhost:8000/docs).
+Do not use real credentials or production secrets in local `.env` files. Frontend needs same-origin routing for production. See `.env.example` and docs, but treat production config as blocked until schema/auth cutover is tested.
 
 ## Tests
-```powershell
-cd backend
-python -m pytest -q
+
+```bash
+cd backend && python -m pytest -q
+cd frontend && npm run lint && npx tsc --noEmit && npm run build
 ```
 
-## API (main)
-- `GET /api/health` / `GET /api/health/monitor`
-- `POST /api/auth/login`
-- `GET/POST /api/rounds`, `POST /api/rounds/import`
-- `POST /api/fairness/verify`, `GET /api/fairness/records`
-- `POST /api/strategies/simulate`, `GET /api/strategies/sessions`
-- `GET /api/analytics/overview`, `GET /api/analytics/distribution`
-- `GET/PUT /api/settings`
-- `WS /ws/live`
+These tests do not constitute production acceptance unless their results are executed and reported against the current branch and environment. No claim of current test pass is made here.
 
-## Security
-- Passwords hashed (PBKDF2-SHA256).
-- JWT admin auth for sensitive actions.
-- Rate limiting.
-- Input validation via Pydantic.
-- CORS restricted by env.
-- No secrets committed; use `.env`.
-- Real-money execution disabled by default.
+## Repository layout
 
-## Deployment
-See `docs/DEPLOYMENT.md`.
+- `backend/` — FastAPI API, SQLAlchemy legacy models, services and tests.
+- `frontend/` — Next.js dashboard and Supabase Auth client paths.
+- `supabase/` — versioned migrations and Edge Functions.
+- `docs/` — architecture, deployment, user guidance.
 
-## Repository workflow
-This work uses the existing GitHub repository and branch. Do not reinitialize the repository or replace its remote/history. CI is configured in `.github/workflows/ci.yml`.
+## Data-source and legal boundary
 
-## Legal / safety note
-Use only with authorized data sources and compliant operator integrations. This project does not bypass authentication, does not exploit undocumented endpoints, and does not automate real-money betting.
-"# bot" 
+Use only authorized, documented data sources and integrations. Do not scrape private endpoints, bypass authentication, or infer undocumented operator protocols. Historical/imported and simulated records must be labeled with their true provenance.

@@ -1,67 +1,48 @@
-# Legacy Local/Docker Deployment Notes
+# Local and Isolated Development Deployment
 
-For the current Supabase/Vercel/Railway readiness and actual blocker status, see the repository-root [`DEPLOYMENT.md`](../DEPLOYMENT.md). The commands below describe the retained legacy local FastAPI/SQLAlchemy app and are not proof of hosted deployment.
+> This file describes a retained legacy local development path. It does not document a production-ready deployment. See repository-root [`DEPLOYMENT.md`](../DEPLOYMENT.md) and the production reports before configuring a hosted environment.
 
-## Local (SQLite, quickest)
-### Backend
-```powershell
+## Local SQLite backend (development only)
+
+```bash
 cd backend
 python -m venv .venv
-.venv\Scripts\activate
+# activate for your shell
 pip install -r requirements.txt
-copy ..\.env.example ..\.env  # edit values
-$env:DATABASE_URL="sqlite:///./data/aviator.db"
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+export DATABASE_URL='sqlite:///./data/aviator.db'
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### Frontend
-```powershell
+On Windows PowerShell use `$env:DATABASE_URL='sqlite:///./data/aviator.db'`.
+
+## Local frontend
+
+```bash
 cd frontend
 npm install
-$env:NEXT_PUBLIC_API_BASE_URL="http://localhost:8000"
-$env:NEXT_PUBLIC_WS_URL="ws://localhost:8000/ws/live"
-npm run dev
+NEXT_PUBLIC_API_BASE_URL=http://localhost:8000 npm run dev
 ```
 
-## Docker Compose (local/Postgres)
-```powershell
+`NEXT_PUBLIC_API_BASE_URL` is unnecessary for the root Vercel deployment, which uses same-origin `/api/*` rewrites. Keep secrets out of all `NEXT_PUBLIC_*` values.
+
+## Docker Compose
+
+```bash
 docker compose up --build
 ```
-Frontend: http://localhost:3000  
-Backend: http://localhost:8000/docs
 
-## Production split deployment
+Review the compose file and `.env.example` before use. Never mount production secrets or data into a local/test environment. Docker build success is not production acceptance.
 
-### Backend + Postgres (Railway/Render)
-- Deploy `backend/` as a Docker service.
-- Set env vars:
-  - `DATABASE_URL` (Postgres connection string)
-  - `SECRET_KEY` (strong random value)
-  - `ADMIN_USERNAME`, `ADMIN_PASSWORD` (strong)
-  - `CORS_ORIGINS` (your Vercel domain)
-  - `REAL_MONEY_ENABLED=false` (keep false)
-- Expose port 8000.
-- Health check: `GET /api/health`.
-- Run as a persistent web service (not serverless) because monitor loop + WebSocket require long-lived process.
+## Isolated database integration tests
 
-### Frontend (Vercel)
-- Import `frontend/` project.
-- Build command: `npm run build`
-- Output: Next.js default.
-- Env vars:
-  - `NEXT_PUBLIC_API_BASE_URL=https://your-backend.example.com`
-  - `NEXT_PUBLIC_WS_URL=wss://your-backend.example.com/ws/live`
+Use a disposable Postgres/Supabase-compatible environment after mapping the backend to the normalized schema. Do not point the present legacy ORM at the production BOT database. Capture schema/data baseline and restore plan before any migration. No such hosted integration test is currently established.
 
-## Post-deploy checks
-- Frontend loads.
-- `/api/health` returns ok.
-- Login works.
-- Rounds import/list works.
-- Fairness verify works.
-- Simulation runs and saves.
-- WebSocket connects (`/ws/live`).
-- Monitor heartbeat updates.
-- Data persists after restart (Postgres).
+## Runtime caveats
 
-## Real-money gate (must remain closed by default)
-Do not enable real-money execution. A documented operator API, legal/ToS review, idempotent settlement reconciliation, and independent testing are required before any real-money integration.
+- Vercel sets `VERCEL=1`; the backend rejects SQLite and skips long-running monitor/WebSocket tasks and automatic schema bootstrap.
+- The project currently has no Vercel project environment variables, and the deployed frontend returned HTTP 500.
+- A persistent worker and authorized game data source are not deployed.
+- Supabase Realtime DB/replication health is currently unverified and reported disconnected.
+- Auth configuration readback includes the production redirect URL, but SMTP and live confirmation flows are untested.
+
+See [`../PRODUCTION_REMEDIATION_PLAN.md`](../PRODUCTION_REMEDIATION_PLAN.md) for the staged release gates and [`../PRODUCTION_ENVIRONMENT_REFERENCE.md`](../PRODUCTION_ENVIRONMENT_REFERENCE.md) for safe variable handling.
