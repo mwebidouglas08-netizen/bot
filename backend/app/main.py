@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from contextlib import asynccontextmanager
 from datetime import datetime
 
@@ -88,7 +89,15 @@ async def ws_publisher(stop_event: asyncio.Event) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    settings = get_settings()
+    if os.getenv("VERCEL") == "1":
+        # Vercel functions are request-scoped: do not run the long-lived monitor,
+        # WebSocket publisher, local schema bootstrap, or default-admin bootstrap here.
+        # Apply schema changes externally and run any worker on a persistent host.
+        app.state.monitor_task = None
+        app.state.ws_task = None
+        yield
+        return
+
     Base.metadata.create_all(bind=engine)
     ensure_admin_user()
     stop_event = asyncio.Event()

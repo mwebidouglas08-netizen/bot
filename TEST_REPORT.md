@@ -3,13 +3,14 @@
 **Run date:** 2026-12-11. Report separates local tests from hosted metadata verification.
 
 ## Local checks passed
-- Backend `python -m pytest -q`: **18 passed**, with one Starlette deprecation warning about using `httpx` with `starlette.testclient`.
+- Backend `python -m pytest -q`: **21 passed**, including Vercel serverless SQLite/runtime guard tests, with one Starlette deprecation warning about using `httpx` with `starlette.testclient`.
 - Frontend `npm run lint`: passed.
 - Frontend `npx tsc --noEmit`: passed.
 - Frontend `npm run build`: passed (Next.js 16.5.1, React 19.3.1, Recharts 3.11.3).
 - Frontend `npm audit --audit-level=high`: 0 vulnerabilities.
 - Backend `pip-audit -r requirements.txt`: no known vulnerabilities found.
 - `scripts/validate_migrations.py`: PostgreSQL grammar parse and static checks passed for the seven migration files.
+- Vercel multi-service configuration parses as valid JSON; this does not verify service provisioning or hosted routing.
 - GitHub Actions PR run #1 passed all backend, frontend and Docker jobs (including migration checks, dependency audits and Next.js production build). GitHub noted that several action runtimes are being forced from Node 20 to Node 24; this was a warning, not a failed job.
 
 ## Hosted BOT project verified
