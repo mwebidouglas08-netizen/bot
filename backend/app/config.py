@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import os
@@ -17,16 +16,19 @@ class Settings(BaseSettings):
     secret_key: str = "change-me-in-production"
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60
+    supabase_url: str = ""
+    supabase_anon_key: str = ""
     admin_username: str = "admin"
     admin_password: str = "change-me-strong-password"
-    database_url: str = "sqlite:///./data/aviator.db"
+    # None means: use local SQLite only outside Vercel; production never infers a DB.
+    database_url: str | None = None
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
     log_level: str = "INFO"
 
     real_money_enabled: bool = False
     authorized_operator_api_base_url: str = ""
     authorized_operator_api_key: str = ""
-    monitor_source: str = "simulated"  # simulated | import | authorized_api
+    monitor_source: str = "import"
     monitor_poll_seconds: float = 2.0
 
     max_stake: float = 100.0
@@ -36,15 +38,14 @@ class Settings(BaseSettings):
     max_consecutive_losses: int = 10
     max_rounds_per_session: int = 500
     max_session_minutes: int = 120
-
     rate_limit_per_minute: int = 120
 
     @model_validator(mode="after")
-    def require_production_secret_strength(self):
-        if self.app_env.lower() == "production" and len(self.secret_key.encode("utf-8")) < 32:
-            raise ValueError("SECRET_KEY must contain at least 32 bytes in production")
-        if os.getenv("VERCEL") == "1" and self.database_url.lower().startswith("sqlite"):
-            raise ValueError("Vercel serverless runtime requires a durable external DATABASE_URL; SQLite files are ephemeral")
+    def infer_production_runtime(self):
+        # Vercel's built-in runtime flag is not an application env var. Mark it as
+        # production without making missing secrets prevent liveness diagnostics.
+        if os.getenv("VERCEL") == "1" and not os.getenv("APP_ENV"):
+            self.app_env = "production"
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

@@ -18,7 +18,7 @@ from .round_processor import RoundProcessor
 class MonitorState:
     def __init__(self) -> None:
         self.running = False
-        self.source = "simulated"
+        self.source = "import"
         self.last_heartbeat: Optional[datetime] = None
         self.last_round_id: Optional[str] = None
         self.last_error: Optional[str] = None

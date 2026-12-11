@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar } from "recharts";
-import { api, WS_URL, getToken, setToken, clearToken } from "@/lib/api";
+import { api, WS_URL } from "@/lib/api";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 
 type Tab = "overview"|"live"|"history"|"fairness"|"simulator"|"risk"|"analytics"|"logs"|"settings";
@@ -27,6 +28,18 @@ export default function Dashboard(){
   const [monitor,setMonitor]=useState<any>(null);
   const [overview,setOverview]=useState<any>(null);
   const [rounds,setRounds]=useState<any[]>([]);
+  const [historySearch,setHistorySearch]=useState("");
+  const [historySource,setHistorySource]=useState("");
+  const [historyMin,setHistoryMin]=useState("");
+  const [historyMax,setHistoryMax]=useState("");
+  const [historyStart,setHistoryStart]=useState("");
+  const [historyEnd,setHistoryEnd]=useState("");
+  const [historySort,setHistorySort]=useState<"newest"|"oldest"|"multiplier_desc"|"multiplier_asc">("newest");
+  const [historyPage,setHistoryPage]=useState(0);
+  const [historyPageSize,setHistoryPageSize]=useState(25);
+  const [historyRows,setHistoryRows]=useState<any[]>([]);
+  const [historyTotal,setHistoryTotal]=useState(0);
+  const [historyLoading,setHistoryLoading]=useState(false);
   const [dist,setDist]=useState<any>(null);
   const [logs,setLogs]=useState<any[]>([]);
   const [error,setError]=useState<string>("");
@@ -35,24 +48,22 @@ export default function Dashboard(){
   const [realtimeStatus,setRealtimeStatus]=useState("not configured");
   const [liveMsg,setLiveMsg]=useState<any>(null);
 
-  // auth
-  const [username,setUsername]=useState("admin");
-  const [password,setPassword]=useState("");
+  // Supabase session state is the only browser authentication state.
   const [authed,setAuthed]=useState<boolean>(false);
 
   // fairness form
   const [fairness,setFairness]=useState<any>({
-    round_id:"5697476",
-    server_seed:"Wmaw8cebUPRHTrDYzOvs8dHFISMcRlwhkO73MEsq",
+    round_id:"",
+    server_seed:"",
     server_seed_hash:"",
-    client_seeds_text:"05cd58a4bb9f1964dfb9, afeabb905240cf1147f8, 326d2b0664554bbef941",
+    client_seeds_text:"",
     nonce:"",
     combined_hash:"",
-    hex_value:"e5e3ce53b3e00",
-    decimal_value:"4044265310862848",
-    recorded_multiplier:"9.51",
-    algorithm:"spribe_sha512_52bit_3pct",
-    house_edge_percent:"3"
+    hex_value:"",
+    decimal_value:"",
+    recorded_multiplier:"",
+    algorithm:"auto",
+    house_edge_percent:""
   });
   const [fairnessResult,setFairnessResult]=useState<any>(null);
   const [fairnessRecords,setFairnessRecords]=useState<any[]>([]);
@@ -70,22 +81,78 @@ export default function Dashboard(){
   // settings
   const [settings,setSettings]=useState<any>(null);
 
-  async function refreshAll(){
+  const reportError = useCallback((area:string, problem:unknown)=>{
+    const detail = problem instanceof Error ? problem.message : String(problem);
+    setError((current)=>current || `${area}: ${detail}`);
+  },[]);
+
+  const refreshSession = useCallback(async()=>{
+    try{
+      const {data} = await createSupabaseClient().auth.getSession();
+      setAuthed(Boolean(data.session));
+    }catch{ setAuthed(false); }
+  },[]);
+
+  const refreshAll = useCallback(async()=>{
     setLoading(true); setError("");
     try{
-      const [h,m,o,r,d,fr,sess,st] = await Promise.all([
+      const results = await Promise.allSettled([
         api.health(), api.monitor(), api.analytics(), api.rounds(100), api.distribution(), api.fairnessRecords(), api.sessions(), api.settings()
       ]);
-      setHealth(h); setMonitor(m); setOverview(o); setRounds(r); setDist(d); setFairnessRecords(fr); setSessions(sess); setSettings(st);
-      setLogs((o?.recent_events||[]));
-      setAuthed(!!getToken());
-    }catch(e:any){ setError(e.message||String(e)); }
-    finally{ setLoading(false); }
-  }
+      const labels = ["Health", "Monitor", "Analytics", "Rounds", "Distribution", "Fairness", "Sessions", "Settings"];
+      const failures:string[] = [];
+      results.forEach((result,index)=>{
+        if(result.status==="rejected") failures.push(`${labels[index]}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`);
+      });
+      const [h,m,o,r,d,fr,sess,st] = results;
+      if(h.status==="fulfilled") setHealth(h.value);
+      if(m.status==="fulfilled") setMonitor(m.value);
+      if(o.status==="fulfilled"){ setOverview(o.value); setLogs(Array.isArray(o.value?.recent_events)?o.value.recent_events as any[]:[]); }
+      if(r.status==="fulfilled") setRounds(r.value);
+      if(d.status==="fulfilled") setDist(d.value);
+      if(fr.status==="fulfilled") setFairnessRecords(fr.value);
+      if(sess.status==="fulfilled") setSessions(sess.value);
+      if(st.status==="fulfilled") setSettings(st.value);
+      if(failures.length) setError(failures.join(" · "));
+      await refreshSession();
+    }finally{ setLoading(false); }
+  },[refreshSession]);
 
   // Initial API loading is asynchronous and intentionally shares the manual refresh path.
-  // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(()=>{ void refreshAll(); const t=setInterval(()=>{ api.monitor().then(setMonitor).catch(()=>{}); api.analytics().then(setOverview).catch(()=>{}); api.rounds(100).then(setRounds).catch(()=>{}); }, 5000); return ()=>clearInterval(t); },[]);
+  useEffect(()=>{
+    void refreshAll();
+    const t=setInterval(()=>{
+      Promise.allSettled([api.monitor(),api.analytics(),api.rounds(100)]).then(([m,o,r])=>{
+        if(m.status==="fulfilled") setMonitor(m.value); else reportError("Monitor refresh",m.reason);
+        if(o.status==="fulfilled") setOverview(o.value); else reportError("Analytics refresh",o.reason);
+        if(r.status==="fulfilled") setRounds(r.value); else reportError("Rounds refresh",r.reason);
+      });
+    },5000);
+    return ()=>clearInterval(t);
+  },[refreshAll,reportError]);
+
+  useEffect(()=>{
+    if(tab!=="history") return;
+    let active = true;
+    setHistoryLoading(true);
+    const startAt = historyStart ? new Date(`${historyStart}T00:00:00Z`).toISOString() : undefined;
+    const endAt = historyEnd ? new Date(`${historyEnd}T23:59:59.999Z`).toISOString() : undefined;
+    api.roundHistory({
+      limit:historyPageSize,
+      offset:historyPage*historyPageSize,
+      search:historySearch.trim()||undefined,
+      source:historySource||undefined,
+      min_multiplier:historyMin?Number(historyMin):undefined,
+      max_multiplier:historyMax?Number(historyMax):undefined,
+      start_at:startAt,
+      end_at:endAt,
+      sort:historySort,
+    }).then(({items,total})=>{
+      if(active){ setHistoryRows(items); setHistoryTotal(total); }
+    }).catch((problem)=>{ if(active) reportError("Round history",problem); })
+      .finally(()=>{ if(active) setHistoryLoading(false); });
+    return ()=>{ active=false; };
+  },[tab,historySearch,historySource,historyMin,historyMax,historyStart,historyEnd,historySort,historyPage,historyPageSize,reportError]);
 
   useEffect(()=>{
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -96,33 +163,65 @@ export default function Dashboard(){
     try {
       const supabase = createSupabaseClient();
       channel = supabase.channel("dashboard-data")
-        .on("postgres_changes", { event: "*", schema: "public", table: "rounds" }, () => { api.rounds(100).then(setRounds).catch(()=>{}); api.analytics().then(setOverview).catch(()=>{}); })
-        .on("postgres_changes", { event: "*", schema: "public", table: "simulation_sessions" }, () => { api.sessions().then(setSessions).catch(()=>{}); })
+        .on("postgres_changes", { event: "*", schema: "public", table: "rounds" }, () => {
+          api.rounds(100).then(setRounds).catch((problem)=>reportError("Realtime round refresh",problem));
+          api.analytics().then(setOverview).catch((problem)=>reportError("Realtime analytics refresh",problem));
+        })
+        .on("postgres_changes", { event: "*", schema: "public", table: "simulation_sessions" }, () => {
+          api.sessions().then(setSessions).catch((problem)=>reportError("Realtime session refresh",problem));
+        })
         .subscribe((status) => { if (!disposed) setRealtimeStatus(status.toLowerCase()); });
-    } catch { queueMicrotask(() => { if (!disposed) setRealtimeStatus("unavailable"); }); }
-    return () => { disposed = true; if (channel) createSupabaseClient().removeChannel(channel).catch(()=>{}); };
-  },[]);
+    } catch (problem) { queueMicrotask(() => { if (!disposed) { setRealtimeStatus("unavailable"); reportError("Realtime",problem); } }); }
+    return () => {
+      disposed = true;
+      if (channel) createSupabaseClient().removeChannel(channel).then((result)=>{
+        if(result==="error") reportError("Realtime unsubscribe",new Error("The channel could not be removed cleanly."));
+      }).catch((problem)=>reportError("Realtime unsubscribe",problem));
+    };
+  },[reportError]);
 
   useEffect(()=>{
     if (!WS_URL) return;
     let ws: WebSocket | null = null;
     let closed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let attempts = 0;
     function connect(){
+      if(closed) return;
       try{
         ws = new WebSocket(WS_URL);
         setWsStatus("connecting");
-        ws.onopen=()=>setWsStatus("connected");
-        ws.onclose=()=>{ setWsStatus("disconnected"); if(!closed) setTimeout(connect, 2000); };
-        ws.onerror=()=>setWsStatus("error");
-        ws.onmessage=(ev)=>{ try{ const msg=JSON.parse(ev.data); setLiveMsg(msg); if(msg.type==="round"||msg.type==="status"){ api.monitor().then(setMonitor).catch(()=>{}); } }catch{} };
-      }catch{ setWsStatus("error"); }
+        ws.onopen=()=>{ attempts=0; setWsStatus("connected"); };
+        ws.onclose=()=>{
+          setWsStatus("disconnected");
+          if(!closed){
+            attempts += 1;
+            const delay = Math.min(30_000, 1000 * (2 ** Math.min(attempts,5))) + Math.floor(Math.random()*300);
+            reconnectTimer=setTimeout(connect,delay);
+          }
+        };
+        ws.onerror=()=>{ setWsStatus("error"); reportError("WebSocket",new Error("The configured socket endpoint reported an error.")); };
+        ws.onmessage=(event)=>{
+          try{
+            const msg=JSON.parse(event.data);
+            setLiveMsg(msg);
+            if(msg.type==="round"||msg.type==="status") api.monitor().then(setMonitor).catch((problem)=>reportError("Socket status refresh",problem));
+          }catch(problem){ reportError("WebSocket message",problem); }
+        };
+      }catch(problem){ setWsStatus("error"); reportError("WebSocket connection",problem); }
     }
     connect();
-    return ()=>{ closed=true; ws?.close(); };
-  },[]);
+    return ()=>{ closed=true; if(reconnectTimer) clearTimeout(reconnectTimer); ws?.close(); };
+  },[reportError]);
 
-  async function doLogin(e:any){ e.preventDefault(); setError(""); try{ const r=await api.login(username,password); setToken(r.access_token); setAuthed(true); await refreshAll(); }catch(err:any){ setError(err.message); } }
-  function doLogout(){ clearToken(); setAuthed(false); }
+  async function doLogout(){
+    try{
+      const {error:signOutError}=await createSupabaseClient().auth.signOut();
+      if(signOutError) throw signOutError;
+      setAuthed(false);
+      await refreshAll();
+    }catch(problem){ reportError("Sign out",problem); }
+  }
 
   async function submitFairness(e:any){
     e.preventDefault(); setError("");
@@ -179,51 +278,66 @@ export default function Dashboard(){
 
   const chartData = useMemo(()=> (rounds||[]).slice().reverse().map((r:any,i:number)=>({ idx:i+1, round:r.round_id, multiplier:r.multiplier||0 })),[rounds]);
   const distData = useMemo(()=> (dist?.buckets||[]),[dist]);
+  const currentTitle = tabs.find((item)=>item.id===tab)?.label ?? "Overview";
+  const databaseStatus = (health?.checks as any)?.database?.status ?? "unknown";
+  const readyStatus = health?.readiness ?? "unknown";
 
   return (
-    <div className="min-h-screen">
-      <header className="border-b border-slate-800 bg-slate-950/60 sticky top-0 z-10">
-        <div className="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
-          <div>
-            <div className="text-lg font-semibold text-accent">Aviator Analysis Platform</div>
-            <div className="text-xs text-slate-400">Monitoring, fairness verification, and strategy simulation (no prediction / no guaranteed profit)</div>
-          </div>
-          <div className="flex items-center gap-3 text-xs">
-            <span className={`badge ${health?.status==="ok"?"bg-emerald-900 text-emerald-200":"bg-red-900 text-red-200"}`}>API: {health?.status||"unknown"}</span>
-            <span className={`badge ${monitor?.connected?"bg-emerald-900 text-emerald-200":"bg-amber-900 text-amber-200"}`}>Monitor: {monitor?.connected?"connected":"degraded"}</span>
-            <span className={`badge ${wsStatus==="connected"?"bg-emerald-900 text-emerald-200":"bg-slate-700 text-slate-200"}`}>WS: {wsStatus}</span>
-            {authed ? <button className="btn-muted" onClick={doLogout}>Logout</button> : <span className="text-slate-400">Admin login required for imports/simulations/settings</span>}
-          </div>
-        </div>
-      </header>
-
-      <div className="max-w-7xl mx-auto px-4 py-4">
-        {error && <div className="mb-4 p-3 rounded-lg bg-red-950 border border-red-800 text-red-200 text-sm">{error}</div>}
-        <div className="flex flex-wrap gap-2 mb-4">
-          {tabs.map(t=> (
-            <button key={t.id} onClick={()=>setTab(t.id)} className={`px-3 py-2 rounded-lg text-sm ${tab===t.id?"bg-accent text-slate-900 font-semibold":"bg-slate-800 text-slate-200 hover:bg-slate-700"}`}>{t.label}</button>
+    <div className="app-shell">
+      <aside className="app-sidebar">
+        <Link className="brand-lockup" href="/" aria-label="Aviator Analysis Platform home">
+          <span className="brand-mark" aria-hidden="true">A</span>
+          <span><strong>Aviator</strong><small>ANALYSIS PLATFORM</small></span>
+        </Link>
+        <div className="sidebar-caption">WORKSPACE</div>
+        <nav className="sidebar-nav" aria-label="Primary navigation">
+          {tabs.map((item,index)=>(
+            <button key={item.id} type="button" onClick={()=>setTab(item.id)} aria-current={tab===item.id?"page":undefined} className={`nav-item ${tab===item.id?"is-active":""}`}>
+              <span className="nav-index">{String(index+1).padStart(2,"0")}</span><span>{item.label}</span>
+            </button>
           ))}
-          <button className="ml-auto btn-muted" onClick={refreshAll}>{loading?"Loading...":"Refresh"}</button>
+        </nav>
+        <div className="sidebar-callout">
+          <span className="callout-kicker">DATA SOURCE</span>
+          <strong>{monitor?.source ?? "Not connected"}</strong>
+          <p>Only imported or authorized observations are treated as historical data.</p>
         </div>
+        <div className="sidebar-footnote">Research and simulation only<br/>No real-money execution</div>
+      </aside>
+
+      <div className="app-main">
+        <header className="topbar">
+          <div className="topbar-title"><span className="breadcrumb">WORKSPACE <span>/</span> {currentTitle.toUpperCase()}</span><h1>{currentTitle}</h1></div>
+          <div className="topbar-actions">
+            <span className={`status-pill ${readyStatus==="ready"?"status-good":"status-warn"}`}><i/>API {readyStatus}</span>
+            <span className={`status-pill ${databaseStatus==="connected"?"status-good":"status-warn"}`}><i/>DB {databaseStatus}</span>
+            {authed ? <button className="btn-muted" onClick={doLogout}>Sign out</button> : <Link className="btn-muted" href="/login">Sign in</Link>}
+            <button className="btn refresh-btn" onClick={()=>void refreshAll()} disabled={loading} aria-label="Refresh dashboard data">{loading?"Refreshing…":"Refresh"}</button>
+          </div>
+        </header>
+
+        <main className="page-content">
+          <div className="research-notice"><span aria-hidden="true">ⓘ</span><p>Historical analysis only. Past outcomes do not predict future results. Synthetic data is never represented as live operator data.</p></div>
+          {error && <div role="alert" className="error-banner"><strong>Some data could not be refreshed.</strong><span>{error}</span><button type="button" onClick={()=>setError("")} aria-label="Dismiss error">×</button></div>}
 
         {tab==="overview" && (
           <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-4">
-            <Card title="System Status"><KV k="API" v={health?.status}/><KV k="Env" v={health?.env}/><KV k="Monitor source" v={monitor?.source}/><KV k="Last heartbeat" v={monitor?.last_heartbeat||"-"}/></Card>
-            <Card title="Latest Round"><KV k="Round ID" v={overview?.latest_round?.round_id}/><KV k="Multiplier" v={overview?.latest_round?.multiplier?`${fmt(overview.latest_round.multiplier)}x`:"-"}/><KV k="Source" v={overview?.latest_round?.source}/><KV k="Time" v={overview?.latest_round?.timestamp}/></Card>
+            <Card title="Operational Health"><KV k="API liveness" v={health?.status}/><KV k="API readiness" v={readyStatus}/><KV k="Database" v={databaseStatus}/><KV k="Authentication" v={(health?.checks as any)?.authentication?.status}/><KV k="Monitoring" v={(health?.checks as any)?.monitoring?.status}/><KV k="Worker" v={(health?.checks as any)?.worker?.status}/><KV k="Realtime" v={(health?.checks as any)?.realtime?.status}/></Card>
+            <Card title="Latest Recorded Round"><KV k="Round ID" v={overview?.latest_round?.round_id}/><KV k="Multiplier" v={overview?.latest_round?.multiplier?`${fmt(overview.latest_round.multiplier)}x`:"-"}/><KV k="Source" v={overview?.latest_round?.source}/><KV k="Time" v={overview?.latest_round?.timestamp}/><KV k="Total stored" v={overview?.total_rounds}/></Card>
             <Card title="Fairness & Risk"><KV k="Verified" v={`${overview?.fairness_verified||0} / ${overview?.fairness_total||0}`}/><KV k="Real-money" v={health?.real_money_enabled?"ENABLED (guarded)":"DISABLED"}/><KV k="Guard" v={health?.real_money_guard_reason}/></Card>
             <Card title="Simulation (last 20)"><KV k="Net result" v={fmt(overview?.simulation_net_last_20)}/><KV k="Total rounds stored" v={overview?.total_rounds}/><KV k="Avg multiplier" v={fmt(overview?.average_multiplier,4)}/><KV k="Max multiplier" v={fmt(overview?.max_multiplier)}/></Card>
             <div className="card xl:col-span-4">
               <div className="flex items-center justify-between mb-2"><h3 className="font-semibold">Recent Multipliers</h3><span className="text-xs text-slate-400">Historical/simulated data only</span></div>
               <div className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
+                {chartData.length ? <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={chartData}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
                     <XAxis dataKey="idx" stroke="#94a3b8" />
                     <YAxis stroke="#94a3b8" />
                     <Tooltip />
-                    <Line type="monotone" dataKey="multiplier" stroke="#4cc9a8" dot={false} />
+                    <Line type="monotone" dataKey="multiplier" stroke="#62d7b0" dot={false} />
                   </LineChart>
-                </ResponsiveContainer>
+                </ResponsiveContainer> : <div className="chart-empty"><strong>No round observations yet</strong><span>Imported or authorized historical records will appear here when available.</span></div>}
               </div>
             </div>
           </div>
@@ -252,13 +366,25 @@ export default function Dashboard(){
         )}
 
         {tab==="history" && (
-          <div className="card">
-            <div className="flex items-center justify-between mb-3"><h3 className="font-semibold">Round History</h3><div className="text-xs text-slate-400">Stored in database (simulated/imported/authorized)</div></div>
-            <div className="overflow-auto">
-              <table className="table"><thead><tr><th>ID</th><th>Round</th><th>Multiplier</th><th>Status</th><th>Source</th><th>Timestamp</th></tr></thead>
-              <tbody>{rounds.map((r:any)=>(<tr key={r.id}><td>{r.id}</td><td>{r.round_id}</td><td>{r.multiplier?`${fmt(r.multiplier)}x`:"-"}</td><td>{r.status}</td><td>{r.source}</td><td className="text-slate-400">{r.timestamp}</td></tr>))}</tbody></table>
+          <section className="card history-panel">
+            <div className="history-heading"><div><h3 className="font-semibold">Round History</h3><p>Filter stored observations by provenance, multiplier and date. Values reflect recorded data only.</p></div><button className="btn-muted" type="button" onClick={()=>downloadRoundCsv(historyRows)} disabled={!historyRows.length}>Export current page CSV</button></div>
+            <div className="history-filters">
+              <Field label="Search round ID"><input className="input" value={historySearch} onChange={(event)=>{setHistorySearch(event.target.value);setHistoryPage(0);}} placeholder="Search round identifier" /></Field>
+              <Field label="Source"><select className="input" value={historySource} onChange={(event)=>{setHistorySource(event.target.value);setHistoryPage(0);}}><option value="">All sources</option><option value="imported">Imported</option><option value="historical_import">Historical import</option><option value="authorized_live">Authorized live</option><option value="simulated">Simulated</option><option value="simulation">Simulation</option></select></Field>
+              <Field label="Min multiplier"><input className="input" type="number" min="1" step="0.01" value={historyMin} onChange={(event)=>{setHistoryMin(event.target.value);setHistoryPage(0);}} /></Field>
+              <Field label="Max multiplier"><input className="input" type="number" min="1" step="0.01" value={historyMax} onChange={(event)=>{setHistoryMax(event.target.value);setHistoryPage(0);}} /></Field>
+              <Field label="From (UTC)"><input className="input" type="date" value={historyStart} onChange={(event)=>{setHistoryStart(event.target.value);setHistoryPage(0);}} /></Field>
+              <Field label="To (UTC)"><input className="input" type="date" value={historyEnd} onChange={(event)=>{setHistoryEnd(event.target.value);setHistoryPage(0);}} /></Field>
+              <Field label="Sort"><select className="input" value={historySort} onChange={(event)=>{setHistorySort(event.target.value as typeof historySort);setHistoryPage(0);}}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="multiplier_desc">Multiplier high to low</option><option value="multiplier_asc">Multiplier low to high</option></select></Field>
+              <Field label="Rows per page"><select className="input" value={historyPageSize} onChange={(event)=>{setHistoryPageSize(Number(event.target.value));setHistoryPage(0);}}><option value={25}>25</option><option value={50}>50</option><option value={100}>100</option></select></Field>
             </div>
-          </div>
+            <div className="history-table-meta"><span>{historyLoading?"Loading records…":`${historyTotal.toLocaleString()} records matched`}</span><span>Page {historyPage+1} of {Math.max(1,Math.ceil(historyTotal/historyPageSize))}</span></div>
+            <div className="overflow-auto">
+              <table className="table"><thead><tr><th>Round ID</th><th>Multiplier</th><th>Status</th><th>Source</th><th>Timestamp (UTC)</th></tr></thead>
+              <tbody>{historyRows.length ? historyRows.map((row:any)=>(<tr key={row.id}><td>{row.round_id}</td><td>{row.multiplier?`${fmt(row.multiplier)}x`:"-"}</td><td>{row.status}</td><td>{row.source}</td><td className="text-slate-400">{row.timestamp}</td></tr>)) : <tr><td colSpan={5} className="empty-table-cell">{historyLoading?"Loading historical rounds…":"No records match these filters."}</td></tr>}</tbody></table>
+            </div>
+            <div className="history-pagination"><button className="btn-muted" type="button" onClick={()=>setHistoryPage((page)=>Math.max(0,page-1))} disabled={historyPage===0||historyLoading}>Previous</button><button className="btn-muted" type="button" onClick={()=>setHistoryPage((page)=>page+1)} disabled={historyLoading||(historyPage+1)*historyPageSize>=historyTotal}>Next</button></div>
+          </section>
         )}
 
         {tab==="fairness" && (
@@ -407,9 +533,9 @@ export default function Dashboard(){
             <div className="card">
               <h3 className="font-semibold mb-2">Multiplier Distribution (stored rounds)</h3>
               <div className="h-72">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={distData}><CartesianGrid strokeDasharray="3 3" stroke="#334155" /><XAxis dataKey="bucket" stroke="#94a3b8" /><YAxis stroke="#94a3b8" /><Tooltip /><Bar dataKey="count" fill="#4cc9a8" /></BarChart>
-                </ResponsiveContainer>
+                {distData.length ? <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={distData}><CartesianGrid strokeDasharray="3 3" stroke="#334155" /><XAxis dataKey="bucket" stroke="#94a3b8" /><YAxis stroke="#94a3b8" /><Tooltip /><Bar dataKey="count" fill="#62d7b0" /></BarChart>
+                </ResponsiveContainer> : <div className="chart-empty"><strong>No distribution available</strong><span>There are no stored round observations for this view.</span></div>}
               </div>
             </div>
             <Card title="Performance Summary">
@@ -435,17 +561,13 @@ export default function Dashboard(){
         {tab==="settings" && (
           <div className="grid lg:grid-cols-2 gap-4">
             <div className="card">
-              <h3 className="font-semibold mb-2">Admin Login</h3>
+              <h3 className="font-semibold mb-2">Account session</h3>
               {authed ? (
-                <div className="text-sm text-emerald-300">Authenticated. Admin actions enabled.</div>
+                <div className="text-sm text-emerald-300">Signed in with the Supabase browser session.</div>
               ) : (
-                <form onSubmit={doLogin} className="space-y-3">
-                  <Field label="Username"><input className="input" value={username} onChange={e=>setUsername(e.target.value)} /></Field>
-                  <Field label="Password"><input type="password" className="input" value={password} onChange={e=>setPassword(e.target.value)} /></Field>
-                  <button className="btn" type="submit">Login</button>
-                </form>
+                <div className="space-y-3"><p className="text-sm text-slate-400">Sign in to the configured account to access protected operations.</p><Link className="btn inline-flex" href="/login">Open sign in</Link></div>
               )}
-              <p className="text-xs text-slate-400 mt-3">Default dev credentials come from backend env (`ADMIN_USERNAME`/`ADMIN_PASSWORD`). Change before deployment.</p>
+              <p className="text-xs text-slate-400 mt-3">The dashboard uses the Supabase session; legacy browser-stored admin tokens are not used.</p>
             </div>
             <div className="card">
               <h3 className="font-semibold mb-2">Runtime Settings</h3>
@@ -472,12 +594,26 @@ export default function Dashboard(){
           </div>
         )}
 
-        <footer className="mt-8 text-xs text-slate-500 border-t border-slate-800 pt-4">
-          Data labels: simulated/imported/authorized only. No real-money automation. Historical results do not predict future Aviator outcomes.
+        <footer className="app-footer">
+          Data provenance is shown where available. No real-money automation. Historical results do not predict future outcomes.
         </footer>
+        </main>
       </div>
     </div>
   );
+}
+
+function downloadRoundCsv(rows:any[]){
+  if(!rows.length) return;
+  const fields:[string,string][] = [["round_id","Round ID"],["multiplier","Multiplier"],["status","Status"],["source","Source"],["timestamp","Timestamp"]];
+  const quote=(value:unknown)=>`"${String(value??"").replaceAll('"','""')}"`;
+  const csv=[fields.map(([,label])=>quote(label)).join(","),...rows.map((row)=>fields.map(([key])=>quote(row[key])).join(","))].join("\r\n");
+  const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
+  const link=document.createElement("a");
+  link.href=url;
+  link.download=`aviator-rounds-${new Date().toISOString().slice(0,10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 function Card({title, children}:{title:string; children:any}){
