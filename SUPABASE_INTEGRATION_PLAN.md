@@ -1,49 +1,41 @@
-# Supabase Integration Plan and Initial Audit
+# Supabase Integration Plan and Current BOT Project Audit
 
-**Status date:** 2026-12-11 · **Working branch:** `arena/849c16b7-bot`
+**Status date:** 2026-12-11 · **Project:** `BOT` (`lxczixbtysnqklocrqjk`, `eu-west-1`)
 
-## Existing architecture found
-- `backend/`: FastAPI application, SQLAlchemy persistence, Pydantic validation, legacy username/password + signed JWT auth, REST APIs, a local monitor loop, WebSocket status feed, fairness verifier, risk manager and deterministic strategy simulator. SQLite is the default; `DATABASE_URL` can select PostgreSQL.
-- `frontend/`: Next.js 14 / React / TypeScript, Tailwind and Recharts dashboard. Existing dashboard calls the FastAPI REST API and its WebSocket, and currently uses a legacy bearer token in browser local storage.
-- `docs/`: deployment and user guide existed. Docker Compose runs a standalone PostgreSQL alongside API and frontend.
-- The repository contains an inspected compiled Aviator bundle. README and status record actual evidence: `webpackChunkng_aviator`, `v4.2.116-hotfix-3`, Angular/RxJS, SmartFox/SFS2X `ExtensionRequest`, Bet/CashOut/Cancel handlers, fairness UI fields and Bet/Run/End states. No permitted operator API credentials/documentation were found.
+## Existing application
+- `backend/`: FastAPI + SQLAlchemy, legacy local SQLite/Postgres ORM, legacy admin login/JWT, round/history import, fairness verifier, strategy simulator/risk manager, monitoring loop and FastAPI WebSocket.
+- `frontend/`: Next.js App Router dashboard with overview, monitor, history, fairness, simulator, risk, analytics, logs and settings. The existing dashboard still consumes legacy FastAPI APIs for much of its data and retains its old auth contract.
+- Inspected bundle evidence in repository: `webpackChunkng_aviator`, `v4.2.116-hotfix-3`, Angular/RxJS, SmartFox/SFS2X ExtensionRequest, Bet/CashOut/Cancel handlers, fairness fields and Bet/Run/End game states. This establishes no operator authorization or transaction API.
 
-## Supabase discovery and safety
-- The connected account lists a project named `mwebidouglas08-netizen's Project`, ref `afuzgdrllxrrtaxlzcvw`, region `eu-west-1`, database host `db.afuzgdrllxrrtaxlzcvw.supabase.co`, status **INACTIVE**. Auth config could be read (email enabled, signup allowed, localhost site URL); the key listing includes a publishable key and a masked secret key.
-- Health lookup reported no active services and migration listing timed out. The API could not establish current tables, policies, extensions, buckets, Edge Functions, migration history, or live connectivity. No database write, project restore, or credential material was attempted. This avoids changing an existing production database without a schema baseline.
-- Project URL is derivable as `https://afuzgdrllxrrtaxlzcvw.supabase.co`; key values are intentionally not stored in this repo. Configure secrets using the platform secret manager.
+## Connected BOT project inspection (before writes)
+- Project is `ACTIVE_HEALTHY`, Postgres 17.12, region `eu-west-1`.
+- Public application schema was empty; no public app tables or migration history existed. Existing storage schema tables are Supabase-managed; `storage.buckets` was empty. Existing extensions included `pgcrypto` in `extensions`, so the migration uses that extension idempotently.
+- Auth was active with email auth enabled, signups allowed, confirmation required, localhost site URL. The local redirect `http://localhost:3000/**` is now allowlisted; production URLs are not known yet.
+- Realtime and REST health reports show active; Realtime health metadata reported `db_connected=false` and `replication_connected=false`, so live Realtime transport still requires verification.
+- Applied seven versioned migrations using Supabase's migration API after confirming the public app schema was empty. Migration history now contains `20261211065013`, `20261211065020`, `20261211065027`, `20261211065031`, `20261211065109`, `20261211065308`, and `20261211065447` (see database migration list for tool-generated versions/names).
+- Confirmed 10 required public tables exist, RLS is enabled on all 10, 9 explicit policies are present (server-only fairness/monitor/audit writes intentionally have no client read/write policy), publication includes rounds and simulation sessions, and no storage buckets exist.
+- Critical privilege audit found Supabase default broad grants after initial RLS migration; added/applied migration `client_grants` to revoke all anon/authenticated default grants and regrant only necessary privileges. Confirmed anon has no table privileges; anon cannot select/insert/truncate rounds; authenticated cannot insert rounds, select fairness records, truncate/reference sensitive tables, or update profile role; authenticated username update is column-limited.
+- Deployed Supabase Edge Functions `health` (JWT not required) and `verify-fairness` (JWT required), both report `ACTIVE`. No function invocation test is available through the connected tool, so HTTP behavior is not yet verified.
 
-## Existing bugs / risks and missing behavior
-1. Legacy application tables differ from the normalized Supabase schema; current SQLAlchemy models use integer IDs, floats, usernames/password hashes and global strategy/simulation rows. They cannot safely be pointed at the new UUID/RLS schema without a route/data migration.
-2. The existing frontend uses localStorage for a legacy API token and is not yet fully migrated to Supabase Auth. New SSR/browser clients, auth callback/login UI, session-refresh middleware, and a backend token-validation dependency/endpoint are added, but the older dashboard/API auth contract remains for compatibility.
-3. Existing worker loop is local SQLAlchemy-based and starts inside FastAPI lifespan. A separate durable Railway/Render worker process, deployment credentials, health/restart verification and authorized live source are not present.
-4. Bundle evidence does not independently prove exact Aviator fairness seed preimage, concatenation, extraction, or multiplier algorithm. The existing verifier correctly reports insufficient data for unsupported proof.
-5. The dashboard's WebSocket is FastAPI-hosted, not Supabase Realtime. Supabase Realtime schema subscription scaffold is provided; it cannot be exercised while project services are inactive.
-6. No environment values, deployed Vercel/Railway/Render target, or hosted authorization was supplied; deployments cannot be truthfully claimed.
+## Current limitations and bugs
+1. Legacy SQLAlchemy models/API remain separate from the normalized Supabase UUID schema. Most dashboard APIs still read/write legacy SQLite/Postgres, not BOT's Supabase tables; production data path cutover is incomplete.
+2. Supabase Auth UI/browser/SSR clients exist, but dashboard API authorization/data ownership has not been fully moved off legacy auth/localStorage.
+3. Existing monitor runs inside FastAPI process. No separate Railway/Render worker is deployed and no authorized data source is configured.
+4. Realtime publication is installed but the health metadata did not confirm replication connection and no real change was observed end-to-end.
+5. The actual full Aviator fairness preimage/hash extraction/crash formula remains unproven. Function intentionally does commitment-only checking and never claims a crash result is verified.
+6. Risk settings schema and legacy simulation risk checks exist, but the active Supabase risk settings are not yet enforced by a Supabase-backed simulation API. No real-money execution is enabled.
+7. Vercel integration is disconnected; no production domain/environment exists. Vercel cannot host the persistent monitor; a separate service is needed.
 
-## Integration implemented in repository
-- Additive timestamped SQL migrations define profiles, rounds, fairness, commitments, monitoring events, user strategies, simulation sessions/bets, risk settings and audit logs, checks, constraints, indexes, triggers, RLS and publication membership.
-- Browser and SSR Supabase clients use only public URL/publishable key. Python server-side helpers use service-role credentials only from environment, validate Supabase Auth via Auth's user endpoint, and provide normalized worker writes with event/round idempotency.
-- Added Auth SSR middleware, sign-in/register/password reset route and auth callback. Added a JWT-verified `verify-fairness` Edge Function which verifies only SHA-256 commitment and returns `INSUFFICIENT_DATA` when crash calculation is not independently established; writes use server-side service key after user authentication.
-- Legacy backend remains intact to preserve working functionality. Migration must be staged and tested before making Supabase the sole store/auth provider.
+## Security model in BOT
+- RLS on all application tables; least-privilege table grants now supplement policies (RLS alone does not restrict TRUNCATE/REFERENCES). Public historical rounds are authenticated-readable; authoritative writes are service-only.
+- Strategies/risk settings are owner-scoped. Simulation rows are owner-readable and service-write-only. Fairness data containing server seeds and monitor/audit records are not client readable.
+- `service_role` must remain in Edge/backend/worker secrets. The public publishable key is used in browser only.
+- Profile role changes are blocked by trigger and database column grants.
 
-## Database migration plan
-1. Restore/activate the identified existing project only after an operator confirms availability and appropriate intent; inspect `information_schema`, `pg_policies`, `pg_publication_tables`, `pg_extension`, `storage.buckets`, Auth configuration and migration history.
-2. Back up schema/data before any writes; compare current tables against migrations. Reconcile existing objects additively; do not drop/rename tables or overwrite data.
-3. Apply `supabase/migrations/20261211000100_profiles_and_rounds.sql` through `20261211000400_realtime_publication.sql` to a disposable local Supabase/Postgres test first, then to the hosted project via version-controlled migration tooling after reviewed diff.
-4. Exercise RLS with anon, authenticated user A/user B, and service-role test contexts. Confirm owner isolation and trusted-only writes.
-5. Migrate backend round/auth/simulation API one domain at a time, reconcile existing SQLite/Postgres history, then retire legacy auth only after cutover tests pass.
-
-## Security requirements
-- No service key, database URL or app signing key in browser code. Never commit `.env`.
-- RLS is enabled for all public application tables. Round history is authenticated-readable and trusted-write-only; user records are owner-scoped; monitoring events have no client policies; private audit has owner read-only policy.
-- User profile role mutation is blocked by a trigger for non-service callers. Edge function validates the caller with Supabase Auth before using service key.
-- Keep real-money execution disabled. A frontend bundle is not an authorization contract.
-
-## Deployment plan
-- Vercel frontend root: `frontend/`, install `npm ci`, build `npm run build`; configure public Supabase URL/key plus backend API/WS URLs per Preview/Production.
-- Railway or Render persistent Python service: `backend/` Dockerfile, command `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`; set trusted Supabase and signing/database secrets only in service secrets; source remains `import` until an authorized adapter exists.
-- GitHub Actions run backend tests, frontend typecheck/lint/build, migration static checks and Docker build. Add live deployment environments only when credentials and deployment access are available.
-
-## Files changed / planned
-Added `supabase/` schema/migrations/functions/config, frontend Supabase SSR/browser clients + auth route/middleware, backend service/auth helpers, environment template, CI workflow, audit/deployment/reporting docs. Existing dashboard, fairness and simulation implementations are retained. Production API/storage cutover remains pending schema discovery and authorization to proceed against the inactive project.
+## Remaining rollout plan
+1. Connect Vercel and confirm production domain. Configure Auth redirect URL and `ALLOWED_ORIGINS` for the exact production/preview domains.
+2. Add Supabase URL and publishable key to Vercel. Deploy Next frontend with root directory `frontend`; verify login, session refresh, Edge health and database requests.
+3. Build/cut over FastAPI routes to verified Supabase sessions and user-owned queries; do not ship legacy admin defaults or a SQLite production store.
+4. Implement persistent worker deployment on Railway/Render using server-only Supabase credentials, authorized source only, idempotent ingestion, backoff and heartbeat.
+5. Exercise RLS using two real test users on a staging project, perform positive/negative writes, validate Realtime with actual updates, and verify backup restore.
+6. Keep real-money disabled until documented operator API authorization and independently tested settlement/reconciliation are available.

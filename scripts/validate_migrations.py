@@ -19,7 +19,8 @@ for path in files:
     sql = original_sql.lower()
     if re.search(r"\bdrop\s+table\b", sql):
         raise SystemExit(f"Destructive DROP TABLE is not allowed in integration migrations: {path.name}")
-policy = (root / "20261211000300_constraints_indexes_rls.sql").read_text().lower()
+policy_file = next(path for path in files if "constraints_indexes_rls" in path.name)
+policy = policy_file.read_text().lower()
 for table in ("profiles", "rounds", "fairness_records", "server_seed_commitments", "monitoring_events", "strategies", "simulation_sessions", "simulation_bets", "risk_settings", "audit_logs"):
     if f"alter table public.{table} enable row level security" not in policy:
         raise SystemExit(f"RLS not enabled for {table}")

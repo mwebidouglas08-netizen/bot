@@ -1,22 +1,24 @@
 # Security Audit
 
-## Current protections and implementation changes
-- Browser client and SSR client use only `NEXT_PUBLIC_SUPABASE_URL` and publishable/anon key. `.env.example` separates public variables from service/database/signing secrets; `.gitignore` excludes `.env` and local artifacts.
-- Backend service key is loaded only from server process environment. `SupabaseService` refuses to initialize without URL and service key; it does not log or return credentials. Supabase user tokens can be remotely validated through Auth's `/auth/v1/user` endpoint rather than trusting client-provided user IDs or decoded claims alone.
-- SQL enables RLS for all ten application tables. Private rows are owner-scoped; authoritative records have no client write policies. Profiles role changes are blocked for non-service callers. Full policy map and required tests: `SUPABASE_SECURITY_POLICIES.md`.
-- Edge fairness handler requires JWT, calls Supabase Auth to validate the user, validates bounded input, performs only the SHA-256 commitment check, records `INSUFFICIENT_DATA` for a matching commitment absent algorithm proof, and stores results with trusted server credential. It does not place bets or expose the server credential.
-- Real-money execution remains disabled; no undocumented SmartFox/operator transaction interface is implemented.
+## Confirmed in BOT project
+- The connected project is `BOT` (`lxczixbtysnqklocrqjk`) and was active when inspected. No public app tables existed before migration; no existing application data was overwritten.
+- RLS enabled on all 10 application tables; 9 explicit policies present. Fairness records with seed material, monitoring events and audit writes are server-only.
+- Supabase default grants initially included broad anon/authenticated privileges. Migration `client_grants` revoked these privileges and explicitly re-granted the minimum required. Catalog checks confirm anon has no application table privileges, authenticated cannot `TRUNCATE`/`REFERENCES`, cannot write trusted rounds, cannot read fairness records, and cannot change profile role.
+- `service_role` remains trusted-only in Edge/backend/worker runtimes. The repository has no real production service key; `.env.example` uses placeholders and `.gitignore` excludes `.env`.
+- Authenticated fairness Edge Function validates caller via Supabase Auth, limits request body/field sizes and only verifies SHA-256 seed commitment; outcome remains `INSUFFICIENT_DATA` absent authoritative algorithm proof.
+- Real-money execution remains disabled.
 
-## Findings requiring remediation before production
-- **High: legacy frontend token storage.** Existing dashboard uses a legacy API JWT in `localStorage`; this does not satisfy the requested secure-cookie-only Supabase session architecture. The new Supabase Auth SSR flow exists but the old dashboard/API flow has not yet been cut over.
-- **High: legacy backend auth/data.** Existing routes mostly use username/password admin JWT and global ORM records rather than verified Supabase user ownership. Do not expose production endpoints as multi-user until API route ownership and auth cutover are complete.
-- **High: hosted database inaccessible.** Existing project was inactive; hosted RLS, database schema, migration application, Realtime, and credentials were not verified. No hosted writes were made.
-- **High: deployed worker/source absent.** No authorized real data source; production live monitoring cannot be enabled. Use historical import/simulation only.
-- **Medium: rate limiting.** Existing app has an in-process rate limiter; it is not distributed across replicas and is not a substitute for edge/API gateway rate controls.
-- **Medium: WebSocket authorization.** Existing FastAPI WebSocket accepts anonymous clients for read-only status. Do not publish user-specific data on it; implement authenticated handshake/rate limits before private updates.
-- **Medium: sensitive fairness inputs.** Revealed server seed values can be sensitive before publication. Avoid ingesting unrevealed seeds or including them in broadly readable payloads; retention/access policy is pending authoritative source workflow.
-- **Medium: dependency/security scanning.** `npm audit --audit-level=high` and `pip-audit -r backend/requirements.txt` were run after dependency updates and reported no known vulnerabilities. SAST and runtime scanning have not run. CI now includes both dependency audits.
-- **Medium: dev deployment config.** Compose retains development-only static Postgres credentials; not appropriate for public deployment.
+## Remaining production risks
+- **High: application data/auth cutover incomplete.** Existing dashboard and many FastAPI routes still rely on legacy auth/localStorage and legacy SQLAlchemy persistence. Do not expose as multi-user production until authenticated Supabase sessions and all owner-scoped API queries are fully wired.
+- **High: deployment unavailable.** Vercel connector is disconnected. No production domain exists to configure Auth URLs, CORS, or deployment secrets.
+- **High: Realtime health unresolved.** Project reports active service but `db_connected=false` and `replication_connected=false`; publication membership alone does not prove functional Realtime.
+- **High: no authorized data source/worker.** No durable worker or source credentials are configured. Live monitoring cannot be enabled.
+- **High: no live Edge HTTP tests or two-user RLS integration tests.** Static policy/grant catalog checks passed; function invocation and user isolation over authenticated REST were not exercised.
+- **Medium: Auth URLs.** Supabase Auth still has localhost site URL and empty redirect allowlist; set production/preview URLs only after actual Vercel domains are known. Email confirmation is on and has not been tested.
+- **Medium: Edge function rate limiting.** Input is bounded and Auth platform verifies JWT, but application-level per-user/IP rate limiting for function calls is not deployed.
+- **Medium: seed handling.** Fairness records are server-only; ensure source only submits revealed/published seeds. Do not expose seeds in round payloads or logs.
+- **Medium: legacy WebSocket.** Existing FastAPI `/ws/live` accepts unauthenticated read-only status; do not publish private user data to it.
+- **Medium: backup/restore and runtime scans.** No recovery drill, SAST, or runtime scan was run. Dependency audits found no known package vulnerabilities.
 
-## No-go checklist
-Production go-live requires an active project, reviewed migration diff, backup/recovery plan, SQL integration/RLS test pass, confirmed secure-cookie auth cutover, route-level authorization, deployed service health checks, authorized worker source, and Vercel/backend deployment verification. Real-money execution requires separate written operator authorization and independent settlement/idempotency validation; a configuration flag alone is insufficient.
+## Go-live gate
+Before claiming production-ready, complete backend/user-scoped Supabase cutover; connect Vercel and configure URLs/secrets; test Auth; resolve Realtime replication; perform two-user RLS tests; deploy/monitor an authorized persistent worker; confirm backup and restoration; run function endpoint tests and operational health checks. Bet execution needs separate written operator authorization and independently validated idempotent settlement/reconciliation; no setting flag is sufficient.

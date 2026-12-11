@@ -1,6 +1,8 @@
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
-export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000/ws/live";
+// Use same-origin API routes by default; Next.js rewrites /api/* to BACKEND_API_URL
+// when a persistent FastAPI service is configured. Never call a user's localhost from production.
+export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "";
+export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "";
 
 export function getToken(): string | null {
   if (typeof window === "undefined") return null;

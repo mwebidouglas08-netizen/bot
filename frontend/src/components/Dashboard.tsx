@@ -31,7 +31,7 @@ export default function Dashboard(){
   const [logs,setLogs]=useState<any[]>([]);
   const [error,setError]=useState<string>("");
   const [loading,setLoading]=useState(false);
-  const [wsStatus,setWsStatus]=useState("disconnected");
+  const [wsStatus,setWsStatus]=useState("not configured");
   const [realtimeStatus,setRealtimeStatus]=useState("not configured");
   const [liveMsg,setLiveMsg]=useState<any>(null);
 
@@ -104,6 +104,7 @@ export default function Dashboard(){
   },[]);
 
   useEffect(()=>{
+    if (!WS_URL) return;
     let ws: WebSocket | null = null;
     let closed = false;
     function connect(){

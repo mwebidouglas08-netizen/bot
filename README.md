@@ -1,6 +1,6 @@
 # Aviator Analysis Platform
 
-Existing Aviator round monitoring, fairness verification, and strategy simulation platform built from local compiled Aviator bundle inspection. The repository is being integrated with Supabase; the connected Supabase project is currently reported inactive, so hosted migrations and deployment are not yet complete or production-verified.
+Existing Aviator round monitoring, fairness verification, and strategy simulation platform built from local compiled Aviator bundle inspection. Supabase project BOT is active and its schema/RLS migrations and Edge Functions are installed. Vercel and worker deployment plus end-to-end Auth/Realtime/API cutover are still incomplete; this is not yet production-ready.
 
 ## Current integration status
 - Supabase schema/RLS migration files, SSR/browser clients, Auth UI, worker-side helper, and conservative fairness/health Edge Functions are present.
