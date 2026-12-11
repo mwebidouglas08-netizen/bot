@@ -1,0 +1,105 @@
+
+import os
+import json
+from fastapi.testclient import TestClient
+
+# Use isolated sqlite DB for tests before importing app
+os.environ["DATABASE_URL"] = "sqlite:///./data/test_api.db"
+os.environ["ADMIN_USERNAME"] = "admin"
+os.environ["ADMIN_PASSWORD"] = "test-password-123"
+os.environ["SECRET_KEY"] = "test-secret"
+
+from app.config import get_settings
+get_settings.cache_clear()
+
+from app.main import app  # noqa: E402
+from app.database import Base, engine, SessionLocal
+from app.security.auth import hash_password
+from app.models.models import ApplicationUser
+
+Base.metadata.drop_all(bind=engine)
+Base.metadata.create_all(bind=engine)
+
+client = TestClient(app)
+
+def ensure_test_admin():
+    db = SessionLocal()
+    try:
+        user = db.query(ApplicationUser).filter(ApplicationUser.username == "admin").first()
+        if not user:
+            user = ApplicationUser(username="admin", password_hash=hash_password("test-password-123"), role="admin", is_active=True)
+            db.add(user)
+            db.commit()
+        else:
+            user.password_hash = hash_password("test-password-123")
+            user.is_active = True
+            db.commit()
+    finally:
+        db.close()
+
+ensure_test_admin()
+
+
+def login():
+    ensure_test_admin()
+    r = client.post("/api/auth/login", json={"username": "admin", "password": "test-password-123"})
+    assert r.status_code == 200, r.text
+    return r.json()["access_token"]
+
+
+def auth():
+    return {"Authorization": f"Bearer {login()}"}
+
+
+def test_health():
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert body["real_money_enabled"] is False
+
+
+def test_login_and_import_rounds_and_list():
+    token_headers = auth()
+    payload = [
+        {"round_id": "r1", "multiplier": 1.23, "status": "completed", "source": "imported"},
+        {"round_id": "r2", "multiplier": 9.51, "status": "completed", "source": "imported"},
+    ]
+    r = client.post("/api/rounds/import", json=payload, headers=token_headers)
+    assert r.status_code == 200, r.text
+    r2 = client.get("/api/rounds")
+    assert r2.status_code == 200
+    ids = [x["round_id"] for x in r2.json()]
+    assert "r1" in ids and "r2" in ids
+
+
+def test_fairness_verify_endpoint():
+    r = client.post("/api/fairness/verify", json={
+        "round_id": "5697476",
+        "server_seed": "Wmaw8cebUPRHTrDYzOvs8dHFISMcRlwhkO73MEsq",
+        "client_seeds": ["05cd58a4bb9f1964dfb9","afeabb905240cf1147f8","326d2b0664554bbef941"],
+        "hex_value": "e5e3ce53b3e00",
+        "decimal_value": "4044265310862848",
+        "recorded_multiplier": 9.51,
+        "algorithm": "spribe_sha512_52bit_3pct",
+        "house_edge_percent": 3.0,
+    })
+    assert r.status_code == 200
+    body = r.json()
+    assert body["calculated_multiplier"] == 9.51
+    assert body["matches_recorded"] is True
+
+
+def test_simulation_endpoint():
+    token_headers = auth()
+    r = client.post("/api/strategies/simulate", json={
+        "strategy": {"name": "test", "base_stake": 1, "cashout_target": 1.5, "max_rounds": 10, "stop_loss": 50, "max_exposure": 100},
+        "rounds": [1.1, 2.0, 1.01, 1.7, 3.0, 1.2, 1.6, 1.0, 2.2, 1.4],
+        "source": "provided",
+        "starting_bankroll": 100,
+        "save_session": False
+    }, headers=token_headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["summary"]["bets_placed"] > 0
+    assert "disclaimer" in body["summary"]
