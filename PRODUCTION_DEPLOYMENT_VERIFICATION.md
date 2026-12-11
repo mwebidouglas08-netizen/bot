@@ -1,78 +1,96 @@
 # Production Deployment Verification
 
-Date: 2026-12-11
-Repo: https://github.com/mwebidouglas08-netizen/bot
-Production: https://bot-phi-blond.vercel.app/
-Branch: `main`
+Updated: 2026-12-11
+Repository: `mwebidouglas08-netizen/bot`
+Production frontend URL: <https://bot-phi-blond.vercel.app/>
+Merged baseline: `599c8ddfaa9febc00a58047658bfb31c5dbc5655` (PR #7)
+Active work branch: `arena/849c16b7-bot`
 
-## Deployed Git commit
-- Latest pushed commit: `780f3e6` (`Harden imports, fairness auth, and worker deployment config`) + empty trigger `73752a1` (both on `origin/main`).
-- `origin/main` HEAD at verification time: `73752a1dbca008278b2c56c9518358b4e8fbf082`.
+This report separates production observations obtained through the connected Vercel/Supabase connectors from local tests and authenticated workflows not yet run. A healthy platform or passing local test is not evidence that authenticated import, browser Realtime or historical simulation has run.
 
-## Vercel deployment status
-- Vercel dashboard/log access: **NOT AVAILABLE** in this environment (no Vercel credentials/token).
-- Live endpoint behavior confirms new code is serving (see API results): fairness endpoints now require auth (401 unauthenticated), matching commit `780f3e6`.
-- Production health (live): `GET /api/health` => `status=ok`, `readiness=ready`, `database.status=connected`, `authentication.status=configured`, `monitoring=NO_DATA` (source `import`, no heartbeat), `realtime=not_verified`, `worker=not_running`, `real_money_enabled=false`, `real_money_ready=false`.
+## Status at a glance
 
-## API endpoint test results (live production)
-| Endpoint | Auth | Result | Evidence |
-|---|---|---:|---|
-| `GET /api/health` | none | 200 ready/connected | DB connected, auth configured, monitor NO_DATA, realtime not_verified |
-| `GET /api/health/ready` | none | 200 ready | checks show database connected/auth configured |
-| `GET /api/health/monitor` | none | 200 | `running=false, connected=false, source=import, last_error=null` |
-| `GET /api/rounds?limit=1` | none | 200 | `[]` (no historical data imported) |
-| `GET /api/analytics/overview` | none | 200 | zeros/empty (no data) |
-| `GET /api/analytics/distribution` | none | 200 | zero buckets |
-| `GET /api/settings` | none | 200 | production settings returned; `REAL_MONEY_ENABLED=false` |
-| `GET /api/strategies/presets` | none | 200 | presets returned |
-| `GET /api/strategies/sessions?limit=1` | none | 200 | `[]` |
-| `POST /api/rounds/import` | none (empty body) | 401 | `{"detail":"Missing authentication token"}` |
-| `GET /api/fairness/records?limit=1` | none | 401 | `{"detail":"Missing authentication token"}` |
-| `POST /api/fairness/verify` (valid JSON) | none | 401 | `{"detail":"Missing authentication token"}` (auth gate live) |
-| `GET /api/auth/me` | none | 401 | `{"detail":"Missing authentication token"}` |
+| Area | Status | Evidence / boundary |
+|---|---|---|
+| Production deployment baseline | **Verified via Vercel connector** | Production deployment is `READY`/`PROMOTED` at merged commit `599c8dd`; this branch work is not yet deployed. |
+| Supabase health, migration baseline and empty database | **Production verified via connector** | DB/Auth/REST/Realtime report `ACTIVE_HEALTHY`; 12 migrations recorded; `rounds=0`, multiplier values=0, no source rows, `simulation_sessions=0`. |
+| Deployed RLS policy definitions | **Production verified via read-only catalog query** | Fairness reads require owner UID; simulation sessions/bets select and insert policies are owner-scoped. Two-user token-level behavior remains untested. |
+| Import request contract and role gates | **Locally inspected** | `backend/app/api/routes/rounds.py`, `backend/app/schemas/common.py`; details below. |
+| CSV/JSON import preparation | **Implemented and production-build checked locally** | Browser-side preview, per-row checks, valid-row submission and post-import dashboard refresh. |
+| Local backend auth/import tests | **Locally tested** | `39 passed, 2 skipped`; skips are opt-in Supabase tests with no credentials. |
+| Authenticated Supabase import, persistence and analytics | **Awaiting dedicated staging credentials and genuine history** | No credentials or genuine records supplied in this workspace. Do not create sample “history.” |
+| Historical strategy simulation and saved result | **Code path and existing local tests; real-history verification blocked** | Stored source returns 409 when there are no multipliers; generated rounds are synthetic and are not a substitute. |
+| Fairness | **`INSUFFICIENT_DATA` unless supported by full evidence** | The verifier explicitly returns this result for missing/insufficient inputs; a local unit test also confirms a bad seed commitment is `FAILED`, while a matching commitment alone remains `INSUFFICIENT_DATA`. Cryptographic scheme/evidence must not be inferred. |
+| Frontend production build | **Locally passed** | Lockfile install, lint, TypeScript and Next.js production build passed below. Browser/device visual checks remain pending (no browser harness/binary). |
+| Worker / live monitoring | **Externally blocked** | No Railway/Render access, worker deployment or authorized live source credentials. Keep import-only; no live-monitoring claim. |
+| Real-money execution | **Disabled** | Must remain `REAL_MONEY_ENABLED=false`. |
 
-## Historical import test results
-- Import schema (code, `POST /api/rounds/import`, admin-only): JSON array of `RoundCreate` objects (`round_id` 1-128 `[A-Za-z0-9._:-]+`, optional `timestamp` ISO8601, optional `multiplier` 1.0..1000000, `status` in `bet|run|end|completed|unknown`, `source` in `authorized_live|historical_import|simulation|imported|import|unknown`, optional `raw_payload` object). Batch max 5000.
-- Validation behavior (code): rejects missing round_id, in-payload duplicates, completed/end without multiplier, unsupported source, future timestamps; dedupes against DB; returns `{received,imported,created,duplicates,rejected,updated_or_duplicates,errors}`.
-- Live import with valid data: **NOT EXECUTED** (no admin Supabase session/credentials available in this environment; unauthenticated call correctly returned 401).
-- Duplicate/malformed live import: **NOT EXECUTED** against production for same reason. Local automated tests cover API behavior (19 passed, 1 skipped).
+## Import API contract (source inspection)
 
-## Worker deployment status
-- Persistent worker deployed (Railway/Render): **NOT DEPLOYED** (no Railway/Render access/credentials).
-- Configs added in repo: `backend/Procfile`, `backend/railway.json`, `render.yaml`.
-- Required env vars: `DATABASE_URL` (or `SUPABASE_DB_URL`), `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` (server-only), `SECRET_KEY` (32+), `APP_ENV=production`, `CORS_ORIGINS=https://bot-phi-blond.vercel.app`, `MONITOR_SOURCE=import` (or `authorized_api` only with authorized source), `RUN_MONITOR_WORKER=true` on persistent host only, `REAL_MONEY_ENABLED=false`.
-- Live monitoring: **NOT ACTIVE** (worker not running, no authorized data source). No fake live data.
+Endpoint: `POST /api/rounds/import`
+Body: a JSON array of 1–5,000 `RoundCreate` objects. CSV is parsed in the browser and converted into this API shape; the API itself does not accept multipart CSV.
 
-## Supabase persistence verification
-- Production API reports DB connected/ready.
-- Round/analytics/fairness/sessions endpoints read successfully (empty).
-- Write persistence (import) not executed live (needs admin auth). No destructive changes performed.
+- `round_id`: required string, 1–128 characters, matching `^[A-Za-z0-9._:-]+$`.
+- `timestamp`: optional nullable Pydantic `datetime`. ISO timestamps (including offsets), date-only values, and Pydantic-supported numeric Unix timestamps parse. Naive values are treated as UTC; aware values are converted to UTC. Future times are rejected after normalization. The UI deliberately accepts ISO date/datetime text only.
+- `multiplier`: optional nullable number from 1.0 through 1,000,000. `completed` and `end` require a value; other allowed statuses may omit it.
+- `status`: `bet`, `run`, `end`, `completed`, or `unknown`; defaults to `completed`.
+- `source`: schema accepts `authorized_live`, `historical_import`, `simulation`, `imported`, `import`, or `unknown`, default `historical_import`. Import route ignores caller-supplied provenance and always stores the record as `historical_import`.
+- `raw_payload`: optional JSON object.
 
-## RLS / security test results
-- Unauthenticated fairness verify/records: **401** (live, pass).
-- Unauthenticated import: **401** (live, pass).
-- Admin-only import enforced in code (`require_admin`); authenticated admin import not executed (no credentials).
-- Two-user RLS isolation: **NOT EXECUTED** (no two test user sessions).
-- Service-role key exposure in browser: not observed in client code path; service key must remain server-side env only (cannot inspect Vercel env values).
-- Unrevealed server seeds: not exposed by fairness endpoints; verifier returns `INSUFFICIENT_DATA` without authoritative evidence.
+Authorization depends on the detected database schema. When the `rounds.external_round_id` production schema is present, the verified Supabase account must have role `operator` or `admin`; otherwise the route returns 403. The legacy/local schema requires role `admin` (403 otherwise). Missing/invalid authentication returns 401. Do not grant roles to ordinary users to make a test pass.
 
-## Realtime test results
-- Dashboard contains Supabase Realtime subscription code for rounds/simulation updates.
-- Live authenticated subscription/replication test: **NOT EXECUTED** (no authenticated session; realtime status reported `not_verified` by health).
+Known responses: empty array 400; more than 5,000 records 413; Pydantic body/field errors 422; future timestamps and application-level invalid rows 422 (the latter includes row indexes and at most 100 detailed errors); Supabase import RPC errors are deliberately returned as a generic 422; malformed RPC result 502. On the legacy path, success returns `imported`, `created`, `duplicates`, and `source_type=historical_import`. The production RPC response is passed through as returned by Supabase. Do not assume it reports per-row rejected details unless confirmed against that deployed RPC.
 
-## Frontend production build results
-- `next build`: **NOT EXECUTED** in this environment (`node_modules` missing; npm not installed for frontend deps here).
-- Production site responds (Vercel serves frontend; `/api/*` healthy).
+The history UI accepts `.csv` and `.json`. It displays the first 100 otherwise-valid rows plus every rejected row (while validating the full file), excludes invalid rows from submission, limits files to 10 MB, shows a truthful “submitting batch” state rather than fabricated byte-level progress, reports server counts, and refreshes the dashboard after success. In-file repeated IDs are marked invalid before submission. Database duplicates remain the server/RPC's responsibility. No records or multipliers are generated by the importer.
 
-## Remaining infrastructure requirements / blockers
-1. Vercel dashboard access/log confirmation (optional but recommended).
-2. Admin Supabase credentials/session to run real historical import and verify persistence/analytics.
-3. Two test users for RLS isolation verification.
-4. Authenticated browser session for Realtime end-to-end test.
-5. Persistent worker host (Railway/Render) + env vars; set `RUN_MONITOR_WORKER=true` only there.
-6. Authorized Aviator data source spec/credentials for live monitoring (otherwise keep import-only; no invented endpoints).
-7. Frontend dependency install + `next build` in CI/local Node environment.
+## Authenticated test preparation
 
-## Safety
-- `REAL_MONEY_ENABLED=false` confirmed in live settings/health.
-- No artificial historical data created. No secrets exposed.
+A guarded integration suite is at `backend/tests/test_authenticated_production.py`. It skips unless all four environment values are supplied: `PRODUCTION_API_BASE_URL`, `SUPABASE_ADMIN_ACCESS_TOKEN`, `SUPABASE_USER_A_ACCESS_TOKEN`, and `SUPABASE_USER_B_ACCESS_TOKEN`. It exercises admin historical import and read-back, ordinary-user import denial, fairness record owner visibility, and saved simulation session isolation (other user receives 404).
+
+Run only against a dedicated **staging Supabase project**, not production, because the suite writes a uniquely named round, fairness check and simulation session:
+
+```sh
+cd backend
+PRODUCTION_API_BASE_URL='https://<staging-api-host>' \
+SUPABASE_ADMIN_ACCESS_TOKEN='<short-lived-admin-session-token>' \
+SUPABASE_USER_A_ACCESS_TOKEN='<short-lived-user-a-session-token>' \
+SUPABASE_USER_B_ACCESS_TOKEN='<short-lived-user-b-session-token>' \
+python -m pytest -q tests/test_authenticated_production.py
+```
+
+Provision three dedicated Supabase Auth accounts in the staging project: one operator/admin and two ordinary users. Use the application's approved role-provisioning process for the admin; keep the two test users ordinary. Obtain short-lived access tokens by signing in those users through Supabase Auth. Supply secrets through the CI secret store or a local shell session, never in chat, source control, URLs, command-line arguments, test output or shared `.env` files. If staging roles cannot be assigned through the approved operator path, stop and request an authorized project owner; do not use the service-role key from tests or weaken RLS. The suite does not prove RLS in production unless run with production URLs/accounts; production execution is not authorized or reported here.
+
+Current production connector evidence (2026-12-11): Vercel reports the main deployment `READY`/`PROMOTED` at `599c8dd` (the edits in this branch are not deployed). Supabase reports DB/Auth/REST/Realtime services `ACTIVE_HEALTHY`; these service checks do not verify the app's authenticated Realtime channel. Read-only DB queries show 0 rounds, 0 multipliers, no `source_type` rows and 0 simulation sessions. Supabase migration history contains all 12 migration versions in this repository through `20261211120007`. Read-only `pg_policies` inspection shows owner predicates on `fairness_records`, `simulation_sessions` and `simulation_bets`; actual cross-user JWT/RLS behavior remains untested. Production import writes, auth workflow and two-user tests remain not run.
+
+## Analytics and historical strategy workflow
+
+Analytics endpoints `/api/analytics/overview` and `/api/analytics/distribution` are computed from records in the database. The production database currently contains zero rounds and zero non-null multipliers (read-only aggregate query); average/min/max are therefore null, and there is no latest round, multiplier distribution, trend or frequency to report; do not report zero as a property of the game or a statistical conclusion. After an operator imports authentic history, verify database rows and `historical_import` provenance, then record overview totals and distribution values from the authenticated/deployed API response.
+
+Historical simulation uses `source=stored` and the persisted non-null multipliers ordered by source timestamp. If no rounds are present, it fails with HTTP 409 and asks for real history; it does not fall back to generated observations. The simulator supports explicit strategy configuration, stake/risk limits, starting bankroll, cashout, stop conditions and deterministic arithmetic. Saved Supabase sessions are linked to authenticated users; direct session reads filter by owner and the SQL policies restrict sessions/bets. A generated simulation is reproducible with a fixed seed but is explicitly synthetic—not a historical strategy test. Do not claim historical net results, win rate, drawdown, reproducibility over imported data or persistence until run and read back against genuine stored rounds.
+
+## Fairness and RLS
+
+The expected result labels are distinct: `VERIFIED`, `FAILED`, and `INSUFFICIENT_DATA`. The existing test verifies missing evidence yields `INSUFFICIENT_DATA`; a commitment hash match alone is not proof of the game outcome. A `VERIFIED` assertion requires a documented authoritative algorithm plus complete seed/commitment, client-seed/nonce and outcome evidence accepted by that algorithm. Do not guess undocumented cryptography or expose revealed seed material.
+
+A production `pg_policies` query confirmed fairness reads use `owner_id = auth.uid()`; session reads/inserts use the session owner; bet reads/inserts check the parent session owner. Rounds are shared observations, not private per-user imports. Two-user behavior under real JWTs remains not executed. The opt-in integration test checks fairness history and saved-session visibility, but it remains pending staging credentials.
+
+## Worker deployment preparation (not deployed)
+
+Existing files: `backend/Dockerfile`, `backend/Procfile`, `backend/railway.json`, and root `render.yaml`. Railway/Render configurations run the API process with the readiness health check. The app's `RUN_MONITOR_WORKER` setting defaults to false; only enable it on a persistent worker-capable host after an authorized source and operational plan exist. Current source mode should remain `MONITOR_SOURCE=import`; do not configure `authorized_api` without a real authorized source adapter and credentials.
+
+Deployment operator checklist:
+1. Create a persistent Railway or Render service from the repository using the included Dockerfile/config (Railway config is under `backend`; Render blueprint is at root).
+2. Set `APP_ENV=production`, `DATABASE_URL` (or supported Supabase DB URL), `SUPABASE_URL`, `SUPABASE_ANON_KEY`, server-only `SUPABASE_SERVICE_ROLE_KEY` only if the backend deployment requires it, a randomly generated `SECRET_KEY` of at least 32 characters, `CORS_ORIGINS` for the deployed frontend, `MONITOR_SOURCE=import`, `RUN_MONITOR_WORKER=false` until a worker/source is approved, and `REAL_MONEY_ENABLED=false`.
+3. Never add service-role credentials to Vercel/browser variables, client bundles, logs or test tokens. Limit access to host secrets.
+4. Deploy, then check `/api/health/ready` and `/api/health/monitor` in host logs/health checks. Only report heartbeat/monitoring active if the deployed worker is running and emits a recent authenticated heartbeat. A successful API health check alone is not proof of a worker or data feed.
+5. Add an authorized source adapter, source documentation and credentials separately before switching from import-only mode.
+
+No worker deployment, startup heartbeat, live feed, or ongoing monitoring is verified in this workspace.
+
+## Local validation and external blockers
+
+Current local results after this change: `cd backend && /tmp/bot-venv/bin/python -m pytest -q` → **39 passed, 2 skipped** (the credential-gated Supabase tests skipped); frontend `npm ci`, `npm run lint`, `npx tsc --noEmit`, and `npm run build` → **passed**. `npm run audit` → **0 vulnerabilities**. The production build does not substitute for browser interaction or desktop/mobile visual verification. Migration validation: `/tmp/bot-venv/bin/python scripts/validate_migrations.py` → 12 additive migration files and RLS table coverage passed (static checks only). `git diff --check` passed.
+
+Awaiting authorized external inputs: (1) isolated staging API and three Supabase test accounts/session tokens to execute opt-in auth/RLS tests; (2) genuine historical export and operator import session; (3) deployed import completion evidence and read-back to verify Supabase persistence, analytics, then stored-history simulation and saved-session read-back; (4) documented fairness algorithm and complete authentic evidence for any `VERIFIED` test; (5) authorized worker host and data source to verify worker startup/heartbeat; and (6) deployed authenticated browser session for Realtime/E2E. Until supplied, those results remain **not executed**, not passed.
+
+Safety invariant: `REAL_MONEY_ENABLED=false`. No artificial historical records or random outcomes are to be used as a substitute for historical verification. Never share tokens or service-role keys in this report.
