@@ -17,11 +17,11 @@ The branch adds owner-scoped persistence/read paths for simulations and fairness
 
 ### Production deployment
 
-- Vercel deployment: `dpl_4q2hG5hRQNRjQ2VsxEW8Gp4k1Coe`.
+- Latest observed production Vercel deployment: `dpl_3uHpmJ4Hgv2a7c6ZE8FnamM7sSZ2`.
 - State: `READY`, `PROMOTED`, production target; alias includes `https://bot-phi-blond.vercel.app/`.
-- Git source: `main`, commit `6d22743069968d12e0cf0e8da051e44865292044` (PR #5 merge), not the current working branch changes.
+- Git source: `main`, commit `4178df36d7894e88b51eb24752a7e81b772b745f`, not this PR's branch commit.
 - Deployment services include the Next.js frontend and request-scoped FastAPI backend; the production deployment has no Vercel cron jobs. This is metadata evidence only, not an HTTP/browser feature test.
-- Code commit `fcfccadcfa4a7a56aad3f3a33f3e965716e1034c` has Vercel **preview** deployment `dpl_43G3XqW4gRp8ZXJNhGRA418iQJUV`, state `READY`. A later documentation-only branch commit `7c40ca5f31ab6fceb40d0c4573cfa7b2db687b64` also has preview `dpl_3pmoMvHDGvsaKUsdq17rQ77kkDuT`, state `READY`, alias `bot-4989nwqr9-mwebidouglas08-netizens-projects.vercel.app`. Neither preview is a production promotion or feature-runtime verification.
+- Conflict-resolved branch commit `1184ed83b8e4db39fdff901c02f68c30181d4672` has Vercel **preview** deployment `dpl_8evhgFbEnWq1XNb8dwbbe7nsL8aJ`, state `READY`, alias `bot-adtvt2r6e-mwebidouglas08-netizens-projects.vercel.app`. It is not a production promotion or feature-runtime verification.
 - The production hostname was not successfully tested with a browser, browser console, authenticated API calls, or full request/response capture in this session.
 
 ### Supabase production project
@@ -62,7 +62,7 @@ The branch adds owner-scoped persistence/read paths for simulations and fairness
 
 ## Deployment and release status
 
-Commits `fcfccadcfa4a7a56aad3f3a33f3e965716e1034c` (implementation) and `7c40ca5f31ab6fceb40d0c4573cfa7b2db687b64` (documentation update) were pushed to `arena/849c16b7-bot`; PR #6 is open against `main`. GitHub backend, Docker, and frontend checks passed for both pushes; Vercel Preview passed. The latter SHA has a READY preview deployment, `dpl_3pmoMvHDGvsaKUsdq17rQ77kkDuT`. The production alias has **not** been promoted and remains on the earlier `main` merge commit `6d22743069968d12e0cf0e8da051e44865292044`. Preview readiness is deployment metadata, not endpoint/browser verification or production deployment.
+The conflict-resolved branch commit `1184ed83b8e4db39fdff901c02f68c30181d4672` was pushed to `arena/849c16b7-bot`; PR #6 was closed and replacement PR #7 is open against `main`. GitHub backend, Docker, and frontend checks passed, as did Vercel Preview. Its READY preview is `dpl_8evhgFbEnWq1XNb8dwbbe7nsL8aJ`. This branch has **not** been promoted. The production alias currently serves `main` commit `4178df36d7894e88b51eb24752a7e81b772b745f` via `dpl_3uHpmJ4Hgv2a7c6ZE8FnamM7sSZ2`. Preview readiness is deployment metadata, not endpoint/browser verification or production deployment.
 
 ## Remaining blockers and next verification steps
 
