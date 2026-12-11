@@ -20,7 +20,8 @@ The branch adds owner-scoped persistence/read paths for simulations and fairness
 - Vercel deployment: `dpl_4q2hG5hRQNRjQ2VsxEW8Gp4k1Coe`.
 - State: `READY`, `PROMOTED`, production target; alias includes `https://bot-phi-blond.vercel.app/`.
 - Git source: `main`, commit `6d22743069968d12e0cf0e8da051e44865292044` (PR #5 merge), not the current working branch changes.
-- Deployment services include the Next.js frontend and request-scoped FastAPI backend; the deployment has no Vercel cron jobs. This is metadata evidence only, not an HTTP/browser feature test.
+- Deployment services include the Next.js frontend and request-scoped FastAPI backend; the production deployment has no Vercel cron jobs. This is metadata evidence only, not an HTTP/browser feature test.
+- Current branch commit `fcfccadcfa4a7a56aad3f3a33f3e965716e1034c` has a separate Vercel **preview** deployment `dpl_43G3XqW4gRp8ZXJNhGRA418iQJUV`, state `READY`, alias `bot-2armdledt-mwebidouglas08-netizens-projects.vercel.app`. It is not a production promotion and does not verify runtime feature behavior.
 - The production hostname was not successfully tested with a browser, browser console, authenticated API calls, or full request/response capture in this session.
 
 ### Supabase production project
@@ -36,6 +37,7 @@ The branch adds owner-scoped persistence/read paths for simulations and fairness
 ### Local verification on the working tree
 
 - Backend: `PYTHONPATH=backend /tmp/bot-venv/bin/pytest -q backend/tests` — **37 passed**, one Starlette/httpx deprecation warning.
+- GitHub PR #6 checks: backend, Docker, frontend, Vercel, and Vercel Preview Comments — **all passed** for commit `fcfccadcfa4a7a56aad3f3a33f3e965716e1034c`.
 - Migration static validation: `/tmp/bot-venv/bin/python scripts/validate_migrations.py` — **12 additive migration files and RLS coverage validated**. This checks SQL grammar and selected static policies; it does not execute every migration against a disposable database.
 - Frontend: `npm run lint`, `npx tsc --noEmit`, and `npm run build` — all passed; Next.js production build generated static pages successfully.
 - `git diff --check` — passed.
@@ -60,7 +62,7 @@ The branch adds owner-scoped persistence/read paths for simulations and fairness
 
 ## Deployment and release status
 
-No commit, push, pull request, Vercel preview, or production promotion for the current worktree has been completed as part of this verification. Therefore it is not possible to claim deployment of these fixes or verify the production site against the latest branch commit. The currently reported production deployment is still attached to the earlier `main` merge commit above.
+Commit `fcfccadcfa4a7a56aad3f3a33f3e965716e1034c` was pushed to `arena/849c16b7-bot`; PR #6 was opened against `main`. GitHub backend, Docker, and frontend checks passed, as did Vercel Preview. The READY preview deployment is `dpl_43G3XqW4gRp8ZXJNhGRA418iQJUV` and is tied to that exact SHA. The production alias has **not** been promoted and remains on the earlier `main` merge commit `6d22743069968d12e0cf0e8da051e44865292044`. Preview readiness is deployment metadata, not endpoint/browser verification or production deployment.
 
 ## Remaining blockers and next verification steps
 
