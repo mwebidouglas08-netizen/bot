@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar } from "recharts";
 import { api, WS_URL, getToken, setToken, clearToken } from "@/lib/api";
+import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 
 type Tab = "overview"|"live"|"history"|"fairness"|"simulator"|"risk"|"analytics"|"logs"|"settings";
 
@@ -31,6 +32,7 @@ export default function Dashboard(){
   const [error,setError]=useState<string>("");
   const [loading,setLoading]=useState(false);
   const [wsStatus,setWsStatus]=useState("disconnected");
+  const [realtimeStatus,setRealtimeStatus]=useState("not configured");
   const [liveMsg,setLiveMsg]=useState<any>(null);
 
   // auth
@@ -81,7 +83,25 @@ export default function Dashboard(){
     finally{ setLoading(false); }
   }
 
-  useEffect(()=>{ refreshAll(); const t=setInterval(()=>{ api.monitor().then(setMonitor).catch(()=>{}); api.analytics().then(setOverview).catch(()=>{}); api.rounds(100).then(setRounds).catch(()=>{}); }, 5000); return ()=>clearInterval(t); },[]);
+  // Initial API loading is asynchronous and intentionally shares the manual refresh path.
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(()=>{ void refreshAll(); const t=setInterval(()=>{ api.monitor().then(setMonitor).catch(()=>{}); api.analytics().then(setOverview).catch(()=>{}); api.rounds(100).then(setRounds).catch(()=>{}); }, 5000); return ()=>clearInterval(t); },[]);
+
+  useEffect(()=>{
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!url || !key) return;
+    let disposed = false;
+    let channel: ReturnType<ReturnType<typeof createSupabaseClient>["channel"]> | undefined;
+    try {
+      const supabase = createSupabaseClient();
+      channel = supabase.channel("dashboard-data")
+        .on("postgres_changes", { event: "*", schema: "public", table: "rounds" }, () => { api.rounds(100).then(setRounds).catch(()=>{}); api.analytics().then(setOverview).catch(()=>{}); })
+        .on("postgres_changes", { event: "*", schema: "public", table: "simulation_sessions" }, () => { api.sessions().then(setSessions).catch(()=>{}); })
+        .subscribe((status) => { if (!disposed) setRealtimeStatus(status.toLowerCase()); });
+    } catch { queueMicrotask(() => { if (!disposed) setRealtimeStatus("unavailable"); }); }
+    return () => { disposed = true; if (channel) createSupabaseClient().removeChannel(channel).catch(()=>{}); };
+  },[]);
 
   useEffect(()=>{
     let ws: WebSocket | null = null;
@@ -211,7 +231,7 @@ export default function Dashboard(){
         {tab==="live" && (
           <div className="grid lg:grid-cols-3 gap-4">
             <Card title="Live / Monitor Status">
-              <KV k="WS" v={wsStatus}/><KV k="Connected" v={String(monitor?.connected)}/><KV k="Source" v={monitor?.source}/>
+              <KV k="API WebSocket" v={wsStatus}/><KV k="Supabase Realtime" v={realtimeStatus}/><KV k="Connected" v={String(monitor?.connected)}/><KV k="Source" v={monitor?.source}/>
               <KV k="Last heartbeat" v={monitor?.last_heartbeat||"-"}/><KV k="Last round" v={monitor?.last_round_id||"-"}/>
               <KV k="Last error" v={monitor?.last_error||"-"}/>
               <div className="text-xs text-slate-400 mt-3">Live operator SmartFox connection is not auto-guessed. Use simulated/import/authorized adapter mode.</div>

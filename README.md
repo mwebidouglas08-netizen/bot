@@ -1,6 +1,14 @@
 # Aviator Analysis Platform
 
-Production-oriented Aviator round monitoring, fairness verification, and strategy simulation platform built from a local compiled Aviator bundle inspection.
+Existing Aviator round monitoring, fairness verification, and strategy simulation platform built from local compiled Aviator bundle inspection. The repository is being integrated with Supabase; the connected Supabase project is currently reported inactive, so hosted migrations and deployment are not yet complete or production-verified.
+
+## Current integration status
+- Supabase schema/RLS migration files, SSR/browser clients, Auth UI, worker-side helper, and conservative fairness/health Edge Functions are present.
+- Existing FastAPI/SQLAlchemy dashboard remains available; full API/Auth/data cutover is pending.
+- Backend tests (18), frontend lint/typecheck/build and static migration checks passed locally. Hosted DB/RLS/Realtime, Docker, worker, and cloud deployments were not verified.
+- Real-money execution is disabled. No authorized operator API was provided.
+
+See `SUPABASE_INTEGRATION_PLAN.md`, `AUDIT_REPORT.md`, `SECURITY_AUDIT.md`, `TEST_REPORT.md`, and `DEPLOYMENT.md` for exact readiness and blockers.
 
 ## What this is
 - FastAPI backend for round ingestion, fairness checks, risk-managed simulations, analytics, and WebSocket status.
@@ -96,15 +104,8 @@ python -m pytest -q
 ## Deployment
 See `docs/DEPLOYMENT.md`.
 
-## GitHub
-```powershell
-git init
-git add .
-git commit -m "Initial implementation of Aviator analysis platform"
-git branch -M main
-git remote add origin YOUR_GITHUB_REPOSITORY_URL
-git push -u origin main
-```
+## Repository workflow
+This work uses the existing GitHub repository and branch. Do not reinitialize the repository or replace its remote/history. CI is configured in `.github/workflows/ci.yml`.
 
 ## Legal / safety note
 Use only with authorized data sources and compliant operator integrations. This project does not bypass authentication, does not exploit undocumented endpoints, and does not automate real-money betting.

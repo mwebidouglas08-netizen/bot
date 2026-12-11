@@ -1,4 +1,6 @@
-# User Guide
+# Legacy Dashboard Guide
+
+For current Supabase Auth status and migration limitations, see the repository-root [`USER_GUIDE.md`](../USER_GUIDE.md). This document describes the retained legacy FastAPI dashboard behavior during migration.
 
 ## Overview
 This platform monitors/imports Aviator round data, verifies fairness records using explicit algorithms, and runs configurable strategy simulations. It does **not** predict future crash points and does **not** place real-money bets.

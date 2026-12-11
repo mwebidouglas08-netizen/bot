@@ -1,64 +1,41 @@
-# DEVELOPMENT_STATUS.md
+# Development Status
 
-## Date
-2026-12-10
+**As of:** 2026-12-11
+**Branch:** `arena/849c16b7-bot` (active)
 
-## Phase
-Core implementation complete (monitoring/fairness/simulation). Frontend dependency install/build not completed in this session because npm install exceeded tool timeout.
+## Current state
+Existing Aviator analysis app is preserved. Supabase integration work has added a reproducible schema/RLS migration set, Supabase Auth SSR/browser files, worker PostgREST helper, constrained fairness Edge Function, health Edge Function, CI and documentation. The existing legacy dashboard and FastAPI routes have not yet completed a full Supabase Auth/user-owned data cutover.
 
-## Local folder inspection
-- Project folder: `C:\Users\mwebi\Downloads\Bot`
-- Original evidence file: `main.7fb4073b79ec5818.split (1).js` (4,994,345 bytes)
-- Bot git repo initialized locally at `C:\Users\mwebi\Downloads\Bot\.git` (no commits/remotes).
+## Supabase project status
+Connected Supabase account lists project `mwebidouglas08-netizen's Project`, ref `afuzgdrllxrrtaxlzcvw`, `eu-west-1`, reported `INACTIVE`. The Auth configuration was inspectable. Project health reported no active services and listing migrations timed out. Existing schema, tables, policies, extensions, storage, Edge Functions, and migration state could not be confirmed. No project restore or SQL writes were made. **Migrations are not applied; hosted auth/realtime/database are not verified.**
 
-## Verified bundle findings
-- `webpackChunkng_aviator` present.
-- Version `v4.2.116-hotfix-3` present.
-- SmartFox/SFS2X + `ExtensionRequest` usage present.
-- Commands/responses observed: `bet`, `cashOut`, `cancelBet`, `roundFairnessResponse`, `serverSeedResponse`, `changeState`, `currentBetsInfo`, `updateCurrentBets`, `x` (crash), bet history/round info/free bet handlers.
-- Round states: `Ss.Bet=1`, `Ss.Run=2`, `Ss.End=3`.
-- Fairness UI fields: server seed, player seeds, `seedSHA256`, `partSeedHexNumber`, `partSeedDecimalNumber`, `result`.
-- Client seed storage: `__av_gs` (`sid`, `msd`, `rsd`, `irs`), random 20-char seed.
-- Bet request shape includes `bet`, `clientSeed`, `betId`, `freeBet`, optional `freeBetsId`, `autoCashOut`, `isAutoBet`.
-- Cashout request includes `betId`, `currentTimestamp`. Cancel includes `betId`.
-- Operator iframe `ifc.*` events present (make/cancel/cashout/autoplay etc.).
+## Implemented in repository
+- `supabase/config.toml` and four ordered, additive timestamped SQL migrations for profiles, rounds, fairness records, seed commitments, monitoring events, strategies, simulations/bets, risk settings, audit logs, indexes, checks, RLS and selected Realtime tables.
+- Browser/SSR Supabase clients, Auth callback, login/register/reset UI and session refresh middleware.
+- Backend server-only PostgREST/Auth client, token validation endpoint, worker input normalization/duplicate-key writes.
+- Edge health and JWT-authenticated conservative commitment verifier; SHA-256 commitment can be checked, but full Aviator round result remains insufficient without authoritative algorithm proof.
+- CI covers Python tests, static migration checks, frontend lint/typecheck/production build and backend Docker build.
+- Audit, security, policies, deployment, user guide and integration plan updated.
 
-## Fairness assessment
-- SHA-256(server seed) for supplied sample = `e80cdfae136cb6c9ec20840c0a06b300b2c39bd7ca56bd5e24224fba98ff1bcd` (does not match supplied commitments).
-- Supplied sample hex/decimal maps to `9.51x` using plausible 52-bit crash formula with 3% house edge.
-- Full preimage/concatenation not independently proven from bundle/sample. Verifier returns explicit results and `INSUFFICIENT_DATA` when not provable; no formula guessing.
+## Verified tests in this session
+- Backend `python -m pytest -q`: **18 passed**, 1 Starlette deprecation warning.
+- Frontend `npm run lint`: passed, no ESLint warnings/errors.
+- Frontend `npx tsc --noEmit`: passed.
+- Frontend `npm run build`: passed with Next.js 16.5.1, React 19.3.1 and Recharts 3.11.3.
+- Frontend and backend dependency audits: passed (`npm audit`: 0 vulnerabilities; `pip-audit`: no known vulnerabilities).
+- `backend/.venv/bin/python scripts/validate_migrations.py`: PostgreSQL grammar parse and static checks passed for 4 migration files (no `DROP TABLE`, RLS coverage).
+- Docker build: **not run**; Docker executable is absent.
+- Hosted migration/RLS/Auth/Realtime tests: **not run**, project inactive/unavailable.
 
-## Components implemented
-- [x] Architecture/docs (`docs/ARCHITECTURE.md`, `docs/DEPLOYMENT.md`, `docs/USER_GUIDE.md`, `README.md`)
-- [x] Backend config/db/models/schemas (FastAPI, SQLAlchemy, Pydantic, JWT auth, rate limit)
-- [x] Fairness verifier service + tests
-- [x] Round/history import + monitor service (simulated/import/authorized_api guarded) + WebSocket status
-- [x] Strategy simulator + risk manager + tests
-- [x] API routes (`/api/*`) + WebSocket (`/ws/live`)
-- [x] Frontend dashboard (Next.js/TS/Tailwind/Recharts)
-- [x] Docker/deploy configs (`backend/Dockerfile`, `frontend/Dockerfile`, `docker-compose.yml`, `.env.example`)
-- [x] README/user guide
+See `TEST_REPORT.md` for detail.
 
-## Files created (main)
-- `backend/app/*` (main/config/db/models/schemas/security/services/routes)
-- `backend/tests/*` (fairness, strategy, API tests)
-- `backend/requirements.txt`, `backend/Dockerfile`
-- `frontend/src/*` (Next.js app + dashboard + API client)
-- `frontend/package.json`, `frontend/tsconfig.json`, `frontend/tailwind.config.ts`, `frontend/Dockerfile`
-- `docs/*`, `README.md`, `.gitignore`, `.env.example`, `docker-compose.yml`, `DEVELOPMENT_STATUS.md`
+## Not production-ready: blockers
+1. Project service activation and trusted schema/migration inspection; reviewed backup and migration apply.
+2. Integration tests for RLS (anonymous and cross-user cases), constraints, duplicate events, concurrency and Realtime.
+3. Full backend and dashboard cutover to Supabase Auth, user-scoped data models and trusted simulation/risk APIs. Legacy API token remains in localStorage for compatibility.
+4. Separate persistent monitoring worker deployment, approved operator data source and uptime/reconnect testing.
+5. Independently established fairness specification and test vectors.
+6. Vercel/Railway/Render credentials and actual deployments/URLs.
+7. Docker runtime unavailable in this environment.
 
-## Tests executed
-- `cd backend; python -m pytest tests/test_fairness.py tests/test_strategy_engine.py -q` -> 10 passed
-- `cd backend; python -m pytest tests/test_api.py -q` -> 4 passed
-- In-process TestClient smoke test -> health/login/import/fairness/sim/analytics/monitor passed
-- Backend startup smoke: `uvicorn app.main:app` started and served `/` (200).
-
-## Outstanding issues / missing external dependencies
-- No authorized live SmartFox/operator credentials or documented real-money API. Real-money execution is disabled/guarded by design.
-- Fairness preimage/concatenation not fully proven; do not mark production-verified.
-- Frontend dependencies not installed in-session (npm install timed out). Run: `cd frontend; npm install; npm run build`.
-- No Docker runtime verified in this session.
-- Parent workspace (`C:\Users\mwebi`) contains unrelated modified/deleted files; do not commit them. Bot repo is separate.
-
-## Deployment status
-- Deployment configs prepared (Vercel frontend + Railway/Render backend). No live deployment performed (no credentials/access in environment).
+Real-money execution remains disabled. No Git commit was created and no push was performed.
