@@ -1,6 +1,6 @@
 
-// Use same-origin API routes by default; Next.js rewrites /api/* to BACKEND_API_URL
-// when a persistent FastAPI service is configured. Never call a user's localhost from production.
+// Use same-origin API routes. The Vercel project-level rewrite routes /api/* to the
+// backend service; the browser never needs a service URL or a localhost address.
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "";
 export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "";
 

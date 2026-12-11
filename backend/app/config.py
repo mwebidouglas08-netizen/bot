@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import os
 from functools import lru_cache
 from typing import List
 from pydantic import model_validator
@@ -42,6 +43,8 @@ class Settings(BaseSettings):
     def require_production_secret_strength(self):
         if self.app_env.lower() == "production" and len(self.secret_key.encode("utf-8")) < 32:
             raise ValueError("SECRET_KEY must contain at least 32 bytes in production")
+        if os.getenv("VERCEL") == "1" and self.database_url.lower().startswith("sqlite"):
+            raise ValueError("Vercel serverless runtime requires a durable external DATABASE_URL; SQLite files are ephemeral")
         return self
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")

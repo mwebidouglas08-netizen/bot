@@ -1,7 +1,7 @@
 # Deployment Guide
 
 ## Current deployment status
-The BOT Supabase project (`lxczixbtysnqklocrqjk`) is active. Six version-controlled migrations were applied and the ten app tables/RLS/catalog privileges were verified. `health` and `verify-fairness` Edge Functions report ACTIVE. However, the Vercel connector is disconnected, so no frontend deployment/domain is available; no persistent worker or authorized game data source is deployed. Realtime service reports DB/replication disconnected. End-to-end production is therefore **not ready**.
+The BOT Supabase project (`lxczixbtysnqklocrqjk`) is active. Seven version-controlled migrations were applied and the ten app tables/RLS/catalog privileges were verified. `health` and `verify-fairness` Edge Functions report ACTIVE. However, the Vercel connector is disconnected, so no frontend deployment/domain is available; no persistent worker or authorized game data source is deployed. Realtime service reports DB/replication disconnected. End-to-end production is therefore **not ready**.
 
 ## Supabase BOT
 - Existing project only; no replacement was created. Initial public schema was empty; storage buckets were empty. Migrations are tracked in Supabase history and mirrored in `supabase/migrations/`.
@@ -10,21 +10,18 @@ The BOT Supabase project (`lxczixbtysnqklocrqjk`) is active. Six version-control
 - Verify Realtime replication health before depending on live subscriptions.
 - Never place the service role key in GitHub Actions or frontend variables; only the publishable key may be `NEXT_PUBLIC_*`.
 
-## Vercel frontend
-- Framework: Next.js 16 (React 19); set the Vercel Node runtime to Node.js 22.
-- Root directory: `frontend`.
-- Install: `npm ci`.
-- Build: `npm run build`.
-- Configure `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and `NEXT_PUBLIC_WS_URL` separately for Preview and Production. Set server-only `BACKEND_API_URL` to the persistent FastAPI origin; Next.js rewrites same-origin `/api/*` requests to it. Do not set a browser `localhost` URL in production.
-- Only publishable/anon Supabase key belongs in `NEXT_PUBLIC_*`. Do not set a Supabase secret/service key or database URL in the frontend project.
-- Configure custom domains and Supabase Auth redirect URLs before enabling login.
+## Vercel multi-service project (configured; hosted deployment not verified)
+- Root `vercel.json` defines `backend` (`backend/`, FastAPI) and `frontend` (`frontend/`, Next.js) services.
+- Root rewrites route `/api/*` directly to the backend and all other paths to the frontend. Browser API calls remain same-origin; no service binding is needed or configured.
+- Configure backend `DATABASE_URL` to durable external PostgreSQL. The app rejects SQLite when `VERCEL=1` and skips local schema/default-admin bootstrapping; provision schema and credentials out of band. Set Supabase/application secrets only on the backend service. The frontend needs `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`; never expose a service-role key or DB URL in frontend variables.
+- The Vercel runtime skips the in-process monitor and WebSocket publisher. The monitor/worker needs a separate persistent host and durable storage; no dedicated worker command/service has been implemented. Keep the frontend WebSocket URL unset unless a separately deployed socket endpoint is available.
+- Configure custom domains and Supabase Auth redirect URLs before enabling login. Vercel service routing/deployment have not been exercised; the Vercel connector remains disconnected.
 
-## Persistent FastAPI API / worker host
-- Deploy backend Docker context from `backend/` on Railway or Render as a persistent service.
-- Start command: `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`.
+## Persistent FastAPI worker host
+- A persistent host is still required for monitor jobs and live WebSocket publishing; this worker is not yet separately packaged/deployed. The existing FastAPI Docker image can serve HTTP on such a host, but a dedicated worker process/command remains to be implemented.
 - Health: `GET /api/health`; worker monitor state: `GET /api/health/monitor`.
 - Configure server secrets: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_DB_URL` (only if used), `DATABASE_URL`, `SECRET_KEY`, `CORS_ORIGINS`. Secrets belong in host secret settings.
-- The existing monitor loop remains in the FastAPI process, and the new Supabase worker store is a helper, not yet a separately deployed worker. Separate worker process/liveness has not been verified. Keep `MONITOR_SOURCE=import` absent an authorized source.
+- Keep `MONITOR_SOURCE=import` absent an authorized source.
 
 ## GitHub Actions
 `.github/workflows/ci.yml` runs Python tests, dependency audits, PostgreSQL migration grammar/static checks, frontend lint/typecheck/build and backend Docker build. It does not deploy. Hosted RLS catalog/grant checks were performed; two-user policy integration and edge invocation tests are still outstanding.
