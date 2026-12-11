@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 from datetime import datetime
-from typing import Any, Optional, List, Literal, Dict
+from typing import Any, Optional, List, Literal, Dict, Union
 from pydantic import BaseModel, Field, ConfigDict
 
 
@@ -28,17 +28,17 @@ class TokenResponse(BaseModel):
 
 
 class RoundCreate(BaseModel):
-    round_id: str = Field(min_length=1, max_length=128)
+    round_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9._:-]+$")
     timestamp: Optional[datetime] = None
-    multiplier: Optional[float] = Field(default=None, ge=1.0)
-    status: str = Field(default="completed", max_length=32)
-    source: str = Field(default="imported", max_length=64)
+    multiplier: Optional[float] = Field(default=None, ge=1.0, le=1000000.0)
+    status: Literal["bet", "run", "end", "completed", "unknown"] = "completed"
+    source: Literal["authorized_live", "historical_import", "simulation", "imported", "import", "unknown"] = "historical_import"
     raw_payload: Optional[Dict[str, Any]] = None
 
 
 class RoundOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    id: int | str
+    id: Union[int, str]
     round_id: str
     timestamp: datetime
     multiplier: Optional[float]

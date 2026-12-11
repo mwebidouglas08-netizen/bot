@@ -78,7 +78,12 @@ def test_login_and_import_rounds_and_list():
     assert filtered.headers["x-total-count"] == "1"
 
 
-def test_fairness_verify_endpoint():
+def test_fairness_verify_endpoint_requires_auth_and_returns_insufficient_data():
+    # unauthenticated
+    r = client.post("/api/fairness/verify", json={"round_id":"1","server_seed":"s","server_seed_hash":"x"})
+    assert r.status_code == 401
+
+    token_headers = auth()
     r = client.post("/api/fairness/verify", json={
         "round_id": "5697476",
         "server_seed": "Wmaw8cebUPRHTrDYzOvs8dHFISMcRlwhkO73MEsq",
@@ -88,7 +93,7 @@ def test_fairness_verify_endpoint():
         "recorded_multiplier": 9.51,
         "algorithm": "spribe_sha512_52bit_3pct",
         "house_edge_percent": 3.0,
-    })
+    }, headers=token_headers)
     assert r.status_code == 200
     body = r.json()
     assert body["calculated_multiplier"] is None

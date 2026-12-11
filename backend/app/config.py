@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
-from typing import List
+from typing import List, Optional
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -21,7 +21,7 @@ class Settings(BaseSettings):
     admin_username: str = "admin"
     admin_password: str = "change-me-strong-password"
     # None means: use local SQLite only outside Vercel; production never infers a DB.
-    database_url: str | None = None
+    database_url: Optional[str] = None
     supabase_db_url: str = ""
     postgres_url: str = ""
     cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000"
@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     authorized_operator_api_key: str = ""
     monitor_source: str = "import"
     monitor_poll_seconds: float = 2.0
+    run_monitor_worker: bool = False
 
     max_stake: float = 100.0
     max_session_exposure: float = 1000.0

@@ -10,14 +10,14 @@ from sqlalchemy.orm import Session
 from ...database import get_db
 from ...models.models import FairnessRecord, ServerSeedCommitment, AuditLog, Round
 from ...schemas.common import FairnessVerifyRequest, FairnessVerifyResponse
-from ...security.auth import require_admin
+from ...security.auth import get_current_user
 from ...services.fairness_verifier import verify_fairness, sha256_hex
 
 router = APIRouter()
 
 
 @router.post("/fairness/verify", response_model=FairnessVerifyResponse)
-def verify(payload: FairnessVerifyRequest, db: Session = Depends(get_db)):
+def verify(payload: FairnessVerifyRequest, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     result = verify_fairness(payload.model_dump())
     # persist when round_id provided
     if result.round_id:
@@ -54,7 +54,7 @@ def verify(payload: FairnessVerifyRequest, db: Session = Depends(get_db)):
 
 
 @router.get("/fairness/records", response_model=List[dict])
-def list_records(limit: int = 100, db: Session = Depends(get_db)):
+def list_records(limit: int = 100, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     limit = max(1, min(limit, 1000))
     columns = {column["name"] for column in inspect(db.get_bind()).get_columns("fairness_records")}
     if "client_seeds" in columns:
@@ -126,7 +126,7 @@ def list_records(limit: int = 100, db: Session = Depends(get_db)):
 
 
 @router.post("/fairness/commitments/check")
-def check_commitment(payload: dict, db: Session = Depends(get_db)):
+def check_commitment(payload: dict, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     server_seed = (payload.get("server_seed") or "").strip()
     server_seed_hash = (payload.get("server_seed_hash") or "").strip().lower()
     if not server_seed or not server_seed_hash:
@@ -146,7 +146,7 @@ def check_commitment(payload: dict, db: Session = Depends(get_db)):
 
 
 @router.get("/fairness/commitments")
-def list_commitments(limit: int = 100, db: Session = Depends(get_db)):
+def list_commitments(limit: int = 100, db: Session = Depends(get_db), user: dict = Depends(get_current_user)):
     rows = db.query(ServerSeedCommitment).order_by(ServerSeedCommitment.id.desc()).limit(max(1, min(limit, 1000))).all()
     return [
         {

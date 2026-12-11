@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import List, Optional, Literal
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -16,6 +17,17 @@ from ...services.round_processor import RoundProcessor
 from ...services.round_schema import resolve_round_read_columns
 
 router = APIRouter()
+
+
+def _normalize_source(source: Optional[str]) -> str:
+    s = (source or "historical_import").strip().lower()
+    mapping = {
+        "import": "historical_import",
+        "imported": "historical_import",
+        "live": "authorized_live",
+        "authorized_api": "authorized_live",
+    }
+    return mapping.get(s, s)
 
 
 @router.get("/rounds", response_model=List[RoundOut])
@@ -42,7 +54,7 @@ def list_rounds(
     params: dict[str, object] = {"limit": limit, "offset": offset}
     if source:
         conditions.append(f"{columns.source} = :source")
-        params["source"] = source
+        params["source"] = _normalize_source(source)
     if search:
         conditions.append(f"LOWER(CAST({columns.round_id} AS TEXT)) LIKE :search ESCAPE '!'")
         escaped = search.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
@@ -117,25 +129,88 @@ def get_round(round_id: str, db: Session = Depends(get_db)):
 
 @router.post("/rounds/import", response_model=dict)
 def import_rounds(payload: List[RoundCreate], db: Session = Depends(get_db), user: dict = Depends(require_admin)):
+    if not payload:
+        raise HTTPException(status_code=400, detail="Import payload must contain at least one round record")
+    if len(payload) > 5000:
+        raise HTTPException(status_code=413, detail="Import batch too large (max 5000 records)")
+
     processor = RoundProcessor(db)
     created = 0
-    updated = 0
-    for item in payload:
-        _, was_created = processor.ingest_round(
-            round_id=item.round_id,
-            multiplier=item.multiplier,
-            status=item.status,
-            source=item.source or "imported",
-            timestamp=item.timestamp,
-            raw_payload=item.raw_payload,
-        )
-        if was_created:
-            created += 1
-        else:
-            updated += 1
-    db.add(AuditLog(actor=user["username"], action="rounds_imported", target="rounds", detail_json=json.dumps({"count": len(payload), "created": created, "updated": updated})))
+    duplicates = 0
+    rejected = 0
+    errors: List[dict] = []
+    seen_ids: set[str] = set()
+
+    for idx, item in enumerate(payload):
+        round_id = str(item.round_id).strip()
+        if not round_id:
+            rejected += 1
+            errors.append({"index": idx, "round_id": item.round_id, "error": "round_id is required"})
+            continue
+        if round_id in seen_ids:
+            duplicates += 1
+            errors.append({"index": idx, "round_id": round_id, "error": "duplicate round_id in payload"})
+            continue
+        seen_ids.add(round_id)
+
+        if item.multiplier is None and item.status in {"completed", "end"}:
+            rejected += 1
+            errors.append({"index": idx, "round_id": round_id, "error": "multiplier is required for completed/end rounds"})
+            continue
+
+        ts = item.timestamp
+        if ts is not None:
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            # Future timestamps are rejected.
+            if ts > datetime.now(timezone.utc):
+                rejected += 1
+                errors.append({"index": idx, "round_id": round_id, "error": "timestamp cannot be in the future"})
+                continue
+        source = _normalize_source(item.source)
+        if source not in {"authorized_live", "historical_import", "simulation", "unknown"}:
+            rejected += 1
+            errors.append({"index": idx, "round_id": round_id, "error": f"unsupported source '{item.source}'"})
+            continue
+
+        try:
+            _, was_created = processor.ingest_round(
+                round_id=round_id,
+                multiplier=item.multiplier,
+                status=item.status,
+                source=source,
+                timestamp=ts,
+                raw_payload=item.raw_payload,
+            )
+            if was_created:
+                created += 1
+            else:
+                duplicates += 1
+        except Exception as exc:
+            rejected += 1
+            errors.append({"index": idx, "round_id": round_id, "error": f"ingest_failed:{type(exc).__name__}"})
+
+    db.add(AuditLog(
+        actor=user.get("username", "admin"),
+        action="rounds_imported",
+        target="rounds",
+        detail_json=json.dumps({
+            "received": len(payload),
+            "created": created,
+            "duplicates": duplicates,
+            "rejected": rejected,
+        })
+    ))
     db.commit()
-    return {"imported": len(payload), "created": created, "updated_or_duplicates": updated}
+    return {
+        "received": len(payload),
+        "imported": created,
+        "created": created,
+        "duplicates": duplicates,
+        "rejected": rejected,
+        "updated_or_duplicates": duplicates,
+        "errors": errors[:100],
+    }
 
 
 @router.delete("/rounds/{round_id}")

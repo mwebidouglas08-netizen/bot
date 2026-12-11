@@ -93,21 +93,35 @@ async def lifespan(app: FastAPI):
     settings = get_settings()
     app.state.monitor_task = None
     app.state.ws_task = None
+    app.state.stop_event = None
 
-    # Hosted environments never create or mutate schema on application startup.
-    # The continuous monitor is a separate persistent-worker responsibility.
-    if os.getenv("VERCEL") == "1" or settings.app_env.lower() == "production":
+    # Never run long-lived workers on Vercel serverless.
+    if os.getenv("VERCEL") == "1":
         yield
         return
 
-    if engine is not None:
-        Base.metadata.create_all(bind=engine)
-        ensure_admin_user()
-        stop_event = asyncio.Event()
-        app.state.stop_event = stop_event
-        app.state.monitor_task = asyncio.create_task(monitor_loop(stop_event))
-        app.state.ws_task = asyncio.create_task(ws_publisher(stop_event))
-    yield
+    is_production = settings.app_env.lower() == "production"
+    run_worker = bool(settings.run_monitor_worker)
+
+    # Local dev: bootstrap local schema/admin and run monitor+ws publisher.
+    if not is_production:
+        if engine is not None:
+            Base.metadata.create_all(bind=engine)
+            ensure_admin_user()
+            stop_event = asyncio.Event()
+            app.state.stop_event = stop_event
+            app.state.monitor_task = asyncio.create_task(monitor_loop(stop_event))
+            app.state.ws_task = asyncio.create_task(ws_publisher(stop_event))
+        yield
+    else:
+        # Production: do not mutate schema. Start monitor only when explicitly enabled on a persistent host.
+        if run_worker and engine is not None:
+            stop_event = asyncio.Event()
+            app.state.stop_event = stop_event
+            app.state.monitor_task = asyncio.create_task(monitor_loop(stop_event))
+            # WS publisher is only useful for local legacy WS clients; skip in production.
+        yield
+
     stop_event = getattr(app.state, "stop_event", None)
     if stop_event:
         stop_event.set()

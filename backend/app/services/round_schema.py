@@ -1,4 +1,5 @@
 from __future__ import annotations
+from typing import Optional
 
 from dataclasses import dataclass
 
@@ -13,7 +14,7 @@ class RoundReadColumns:
     status: str
     timestamp: str
     source: str
-    source_timestamp: str | None
+    source_timestamp: Optional[str]
 
 
 def resolve_round_read_columns(db: Session) -> RoundReadColumns:
