@@ -114,6 +114,26 @@ class SupabaseService:
             headers["Prefer"] = prefer
         return headers
 
+    def select(self, table: str, filters: dict[str, str], *, columns: str = "*") -> list[dict[str, Any]]:
+        if not table.replace("_", "").isalnum():
+            raise ValueError("Invalid table name")
+        selected_columns = columns.split(",")
+        if columns != "*" and any(not column.strip().replace("_", "").isalnum() for column in selected_columns):
+            raise ValueError("Invalid selected column")
+        if any(not key.replace("_", "").isalnum() or not isinstance(value, str) or len(value) > 500 for key, value in filters.items()):
+            raise ValueError("Invalid query filter")
+        response = httpx.get(
+            f"{self.url}/rest/v1/{table}",
+            params={"select": columns, **filters},
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, list):
+            raise RuntimeError("Supabase returned an unexpected select response")
+        return data
+
     def insert(self, table: str, row: dict[str, Any], *, on_conflict: str | None = None) -> dict[str, Any] | None:
         if not table.replace("_", "").isalnum():
             raise ValueError("Invalid table name")
@@ -140,6 +160,20 @@ class SupabaseService:
         response.raise_for_status()
         data = response.json()
         return data[0] if data else None
+
+    def rpc(self, function: str, payload: dict[str, Any]) -> Any:
+        if not function.replace("_", "").isalnum():
+            raise ValueError("Invalid RPC function name")
+        response = httpx.post(
+            f"{self.url}/rest/v1/rpc/{function}",
+            json=payload,
+            headers=self._headers(),
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        if not response.content:
+            return None
+        return response.json()
 
     def get_user(self, access_token: str) -> dict[str, Any] | None:
         """Validate a Supabase access token with Auth; never trust decoded claims alone."""

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar } from "recharts";
 import { api, WS_URL } from "@/lib/api";
 import { createClient as createSupabaseClient } from "@/lib/supabase/client";
+import OdiBetMonitorPanel from "@/components/OdiBetMonitorPanel";
 
 type Tab = "overview"|"live"|"odibet"|"history"|"fairness"|"simulator"|"risk"|"analytics"|"logs"|"settings";
 
@@ -466,44 +467,7 @@ export default function Dashboard(){
           </div>
         )}
 
-        {tab==="odibet" && (
-          <div className="grid lg:grid-cols-3 gap-4" data-testid="odibet-monitor-panel">
-            <div className="card lg:col-span-3 border border-amber-700/60">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <h2 className="font-semibold text-lg">OdiBet Aviator monitoring</h2>
-                  <p className="text-sm text-slate-300 mt-1">Read-only integration is not connected. This panel is a status placeholder, not a live promotion feed.</p>
-                </div>
-                <span className="status-pill status-warn"><i/>Authorization and live discovery pending</span>
-              </div>
-            </div>
-            <Card title="Worker and authentication">
-              <KV k="Connection" v="Not connected"/>
-              <KV k="Worker" v="Not deployed"/>
-              <KV k="OdiBet authentication" v="No browser session attached"/>
-              <KV k="Last successful observation" v="Not available"/>
-              <KV k="Recovery state" v="Not running"/>
-            </Card>
-            <Card title="Latest promotions">
-              <KV k="Rain announcements" v="No live feed configured"/>
-              <KV k="Free Bet announcements" v="No live feed configured"/>
-              <KV k="Promotion status" v="Unavailable until authorized live observations"/>
-              <KV k="Detection time" v="Not available"/>
-              <KV k="Source" v="No live OdiBet events"/>
-            </Card>
-            <Card title="Notifications and credits">
-              <KV k="Notification history" v="Not configured"/>
-              <KV k="Verified Free Bet credits" v="None observed"/>
-              <KV k="Cash balance" v="Not read"/>
-              <KV k="Claim automation" v="Disabled"/>
-              <KV k="Real-money betting" v="Disabled"/>
-            </Card>
-            <div className="card lg:col-span-3">
-              <h3 className="font-semibold mb-2">Next gate</h3>
-              <p className="text-sm text-slate-300">The account owner must run the supervised Chrome discovery helper locally after confirming OdiBet permits automated UI observation. No announcements, claim outcomes, or credits are inferred from static bundle data, imported rounds, or simulations.</p>
-            </div>
-          </div>
-        )}
+        {tab==="odibet" && <OdiBetMonitorPanel />}
 
         {tab==="history" && (
           <section className="card history-panel">

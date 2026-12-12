@@ -1,0 +1,36 @@
+# Optional Render background-worker blueprint template.
+# Do not sync/deploy until OdiBet permits cloud UI observation and the owner
+# has configured a secure, manually authenticated persistent profile.
+services:
+  - type: worker
+    name: odibet-monitor-worker
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./worker.Dockerfile
+    envVars:
+      - key: ODIBET_MONITOR_ENABLED
+        value: "false"
+      - key: ODIBET_OBSERVATION_AUTHORIZED
+        value: "false"
+      - key: ODIBET_CLOUD_SESSION_AUTHORIZED
+        value: "false"
+      - key: ODIBET_PROFILE_DIR
+        value: /var/lib/odibet/profile
+      - key: ODIBET_OWNER_ID
+        sync: false
+      - key: ODIBET_AVIATOR_URL
+        sync: false
+      - key: ODIBET_ALLOWED_HOSTS
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
+    disk:
+      name: odibet-browser-profile
+      mountPath: /var/lib/odibet
+      sizeGB: 1

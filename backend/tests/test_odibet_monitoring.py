@@ -106,6 +106,7 @@ def test_fingerprint_fallback_is_deterministic_and_marked_low_confidence():
         message_type=None,
         visible_message_id=None,
         visible_promotion_id=None,
+        visible_timestamp=None,
         visible_text="Rain dropped",
     )
     first = detect_promotion(sample)
@@ -160,13 +161,28 @@ def test_supabase_store_only_accepts_live_events_and_hashes_credit_entry_ids():
         def __init__(self):
             self.inserted = []
             self.upserts = []
+            self.promotions = {}
+
+        def select(self, table, filters, *, columns="*"):
+            if table != "odibet_promotion_events":
+                return []
+            event_id = filters["event_id"].removeprefix("eq.")
+            row = self.promotions.get(event_id)
+            return [{"promotion_status": row["promotion_status"]}] if row else []
 
         def insert(self, table, row, *, on_conflict=None):
             self.inserted.append((table, row, on_conflict))
+            if table == "odibet_promotion_events":
+                if row["event_id"] in self.promotions:
+                    return None
+                self.promotions[row["event_id"]] = dict(row)
+                return row
             return None if any(x[0] == table for x in self.inserted[:-1]) else row
 
         def upsert(self, table, row, *, on_conflict):
             self.upserts.append((table, row, on_conflict))
+            if table == "odibet_promotion_events":
+                self.promotions[row["event_id"]] = dict(row)
             return row
 
     client = FakeClient()
@@ -174,6 +190,15 @@ def test_supabase_store_only_accepts_live_events_and_hashes_credit_entry_ids():
     live = detect_promotion(evidence())
     assert store.record_live_promotion(OWNER, live) is True
     assert store.record_live_promotion(OWNER, live) is False
+    transitioned = detect_promotion(evidence(visible_status="Expired"))
+    assert transitioned.event_id == live.event_id
+    assert store.record_live_promotion(OWNER, transitioned) is False
+    assert client.promotions[live.event_id]["promotion_status"] == "expired"
+    state_rows = [row for table, row, _ in client.inserted if table == "odibet_promotion_state_changes"]
+    assert state_rows[0]["previous_status"] is None
+    assert state_rows[0]["new_status"] == "announced"
+    assert state_rows[1]["previous_status"] == "announced"
+    assert state_rows[1]["new_status"] == "expired"
     assert store.enqueue_dashboard_notification(OWNER, live) is True
     assert store.enqueue_dashboard_notification(OWNER, live) is False
     notification_row = next(row for table, row, _ in client.inserted if table == "odibet_notifications")
