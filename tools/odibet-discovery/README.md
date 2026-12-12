@@ -8,7 +8,7 @@ This is a **local, supervised discovery helper**, not a cloud monitor. It attach
 - Manually authenticate and navigate. Do not automate or bypass MFA, CAPTCHA, verification, bot protection, or access controls. Stop if the service disallows this observation.
 - The collector examines visible DOM text and visible UI controls in the selected tab and its visible frames. It emits promotional text candidates, visible timestamps, generic DOM/class hints, counts of ordinary-chat-shaped containers (without their content), and nearby claim button labels/status only. It does not intentionally collect ordinary chat text, names, email fields, URLs beyond hostnames, screenshots, or account balances. Sender/handle redaction is best-effort; review local JSONL before sharing it.
 - Discovery logs can still contain sensitive promotion context. Keep them local, do not commit them, and redact them before support/sharing.
-- No automated claim is performed; visible claim buttons are reported as `not_clicked`.
+- No automated claim is performed; visible claim buttons are reported as `not_clicked`. The helper does not issue a browser-close command; only its local Playwright/CDP client is shut down when it exits.
 
 ## Setup
 
