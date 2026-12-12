@@ -1,5 +1,4 @@
-
-from __future__ import annotations
+﻿from __future__ import annotations
 from datetime import datetime
 from typing import Any, Optional, List, Literal, Dict, Union
 from pydantic import BaseModel, Field, ConfigDict
@@ -103,7 +102,8 @@ class SimulationRequest(BaseModel):
     strategy: StrategyConfig = Field(default_factory=StrategyConfig)
     rounds: Optional[List[float]] = None
     round_count: int = Field(default=200, ge=1, le=100000)
-    source: Literal["provided", "stored", "generated"] = "stored"
+    source: Literal["stored", "provided"] = "stored"
+    source_filter: Optional[Literal["authorized_live", "historical_import", "simulation", "unknown"]] = None
     starting_bankroll: float = Field(default=1000.0, gt=0)
     seed: Optional[int] = None
     save_session: bool = True
@@ -139,10 +139,11 @@ class SimulationSummary(BaseModel):
     by_time_period: Dict[str, Any]
     assumptions: List[str]
     disclaimer: str
+    dataset: Optional[Dict[str, Any]] = None
 
 
 class SimulationResponse(BaseModel):
-    session_id: Optional[str | int]
+    session_id: Optional[Union[str, int]]
     summary: SimulationSummary
     bets: List[SimulationBetOut]
 

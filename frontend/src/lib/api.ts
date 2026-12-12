@@ -1,4 +1,4 @@
-import { createClient as createSupabaseClient } from "@/lib/supabase/client";
+﻿import { createClient as createSupabaseClient } from "@/lib/supabase/client";
 
 export const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "";
 export const WS_URL = process.env.NEXT_PUBLIC_WS_URL || "";
@@ -190,6 +190,12 @@ export const api = {
   me: (options?: RequestInit) => requestObject("/api/auth/me", options),
   rounds: (limit = 100, options?: RequestInit) => requestArray(`/api/rounds?limit=${encodeURIComponent(String(limit))}`, options),
   importRounds: (rows: Record<string, unknown>[]) => requestObject("/api/rounds/import", { method: "POST", body: JSON.stringify(rows) }),
+  importRoundsFile: async (file: File, source = "historical_import") => {
+    const form = new FormData();
+    form.append("file", file);
+    return requestObject(`/api/rounds/import/file?source=${encodeURIComponent(source)}`, { method: "POST", body: form });
+  },
+  importSchema: () => requestObject("/api/rounds/import/schema"),
   verifyFairness: (payload: Record<string, unknown>) => requestObject("/api/fairness/verify", { method: "POST", body: JSON.stringify(payload) }),
   fairnessRecords: (options?: RequestInit) => requestArray("/api/fairness/records?limit=100", options),
   checkCommitment: (payload: Record<string, unknown>) => requestObject("/api/fairness/commitments/check", { method: "POST", body: JSON.stringify(payload) }),
