@@ -64,7 +64,7 @@ The additive migration creates:
 - `odibet_credit_verifications`: separate account-side credit evidence; raw account entry IDs are not stored.
 - `odibet_worker_status`: heartbeat, browser/auth state and safe error category only. No profile, cookies, tokens, passwords, or page dumps.
 
-All tables enable RLS; authenticated clients receive owner-scoped read-only access; trusted worker writes use server-side service credentials. Realtime publication is limited to these owner-readable, sanitized tables. Migration validation is static syntax checking; the migration has not been executed against production or staging.
+All tables enable RLS; authenticated clients receive owner-scoped read-only access; trusted worker writes use server-side service credentials. Realtime publication is limited to these owner-readable, sanitized tables. The migration has static invariant tests only; it has not been SQL-parser-validated, executed against PostgreSQL, or applied to staging or production.
 
 A multi-replica lease/leader-election mechanism is not implemented. Before any multi-worker deployment, add and test an atomic owner-scoped database lease/advisory-lock mechanism. Until then the future worker must be capped at one replica.
 
