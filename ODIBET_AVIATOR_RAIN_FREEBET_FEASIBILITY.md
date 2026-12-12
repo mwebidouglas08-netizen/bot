@@ -1,13 +1,13 @@
 # ODiBet Aviator Rain / Free Bet Monitoring — Architecture & Feasibility
 
 **Prepared:** 2026-12-11  
-**Scope:** Discovery and architecture only. No ODiBet account was accessed, no live site or Aviator JavaScript bundle was inspected, no credentials were requested, and no code or production configuration was changed.
+**Scope:** Initial discovery and architecture only. At the time of this initial report, no ODiBet account or live site had been accessed and no Aviator bundle had been inspected. A follow-up found a tracked compiled Aviator JavaScript artifact and prepared a supervised read-only DOM discovery tool; see `ODIBET_DISCOVERY_REPORT.md` for the updated findings. No credentials were requested, and no production configuration was changed.
 
 ## Executive assessment
 
 A separate, persistent cloud process is a technically plausible place to run an authorized browser monitor while the owner's Windows laptop is off. The existing repository already has a Next.js dashboard, a FastAPI backend, Supabase persistence, Realtime subscriptions, and Railway/Render deployment scaffolding.
 
-**Automatic ODiBet promotion claiming is not yet feasible to approve or implement.** This checkout contains no ODiBet/Spribe browser bundle, ODiBet page selectors, supported claim API specification, account session, or evidence that scripted monitoring/claiming is permitted by ODiBet. The repository's `authorized_api` monitor branch explicitly says there is no documented adapter and does not connect. The worker is disabled by default and the Vercel lifespan intentionally does not run it.
+**Automatic ODiBet promotion claiming is not yet feasible to approve or implement.** A tracked compiled Aviator JavaScript artifact has since been located; its provenance and relationship to ODiBet's live page are unverified, and it does not establish live selectors, a supported claim API, account access, or permission for scripted monitoring/claiming. The repository's `authorized_api` monitor branch explicitly says there is no documented adapter and does not connect. The worker is disabled by default and the Vercel lifespan intentionally does not run it. See `ODIBET_DISCOVERY_REPORT.md` for the follow-up findings.
 
 The first safe milestone is **authorized, read-only observation** of the normal user-facing chat UI, if ODiBet explicitly permits it. Claim automation should be considered only after ODiBet's rules and an authorized test process have been confirmed. There must be no CAPTCHA/MFA bypass, anti-bot evasion, private endpoint guessing, or automatic retry when claim outcome is uncertain.
 
@@ -22,7 +22,7 @@ The first safe milestone is **authorized, read-only observation** of the normal 
 | Deployment scaffolding | `backend/railway.json`, `backend/Procfile`, and `render.yaml` run the API. They are not an ODiBet browser-worker deployment and do not configure an ODiBet account session. |
 | Supabase | Existing normalized schema includes profiles, rounds, monitoring events, fairness, strategy/simulation, risk, and audit data. RLS policies exist for private records. There are no promotion, claim, credit-verification, browser-session metadata, or worker-heartbeat tables. |
 | Existing worker helper | `backend/app/services/supabase_worker_store.py` uses a trusted service client. Any worker secret must remain server-side; prefer narrowly scoped writes/RPCs or a dedicated least-privilege database role instead of broad service-role use. |
-| Aviator/OdiBet artifacts | Repository search found no local ODiBet page implementation, browser bundle, chat selectors, claim selectors, or ODiBet API contract. Aviator fairness code is not a promotion integration. |
+| Aviator/OdiBet artifacts | A tracked compiled Aviator bundle is present at the repository root and contains static Rain/Free Bet UI clues. Its provenance is unverified; no ODiBet live DOM, stable selectors, account claim flow, or approved API contract has been verified. Aviator fairness code is not a promotion integration. |
 
 ## Proposed architecture (conditional on permission)
 
@@ -101,18 +101,18 @@ RLS should make promotion/claim/credit/session-status records visible only to th
 |---|---|---|
 | Persistent 24/7 cloud process | **Technically feasible** | Owner-approved host, secret manager, persistent encrypted volume, budget, and worker health/alert policy. Existing scaffolding runs the API, not this browser worker. |
 | Authorized ODiBet login in cloud browser | **Unknown / blocked** | ODiBet terms and written authorization for cloud browser use; account owner-provided manual sign-in and permitted reauthentication process. Confirm whether device/IP binding is expected, without evasion. |
-| Aviator chat message detection | **Unknown / not inspected** | Authorized test access, screenshots or accessible DOM inspection session, and confirmation automation/observation is allowed. No bundle exists in this checkout. |
+| Aviator chat message detection | **Unknown / not live-inspected** | Authorized test access, a supervised accessible-DOM inspection session, and confirmation observation is allowed. Static bundle clues are documented in `ODIBET_DISCOVERY_REPORT.md` but do not verify live DOM/selectors. |
 | Rain/Free Bet eligibility and expiry | **Unknown** | Actual user-visible message/action semantics and official rules. Do not infer from private scripts or guessed selectors. |
 | Claim action | **Not approved / unsupported by current repo** | Written OdiBet permission or documented official API/automation policy, a permitted test promotion, and a supported user-facing claim procedure. |
 | Award verification | **Unknown** | Authoritative visible Free Bets/Rewards ledger and a reliable way to correlate the awarded credit to the promotion. |
 | 24/7 continuity | **Conditional, not guaranteed** | Persistent host and supervision are necessary but not sufficient; session expiry, MFA, CAPTCHA, site changes, eligibility, and provider outages can stop monitoring. Human reauthentication remains required when challenged. |
-| Original Aviator JavaScript bundle | **Unavailable locally; not inspected** | A lawful, authorized artifact/source or approved inspection session. Do not treat a third-party game bundle as an authorized claim API. |
+| Compiled Aviator JavaScript bundle | **Located locally; static strings/components inspected** | Verify provenance, served version, integrity, and relevance through an authorized observation. Do not treat a compiled game bundle as an authorized claim API. |
 
 **Permissions/info needed from the account owner before implementation proceeds:**
 
 1. Written confirmation from OdiBet (or its published terms/support) that automated UI observation and, separately, scripted promotion claiming are allowed for this account. Clarify any automation limits and approved browser/API integration.
 2. An owner-controlled staging/test account or explicitly authorized test session. Do not send passwords, MFA codes, cookies, or service-role keys in chat. Supply access through a secure temporary method selected by the project owner.
-3. Permission for a human-supervised read-only browser inspection of the actual OdiBet Aviator page. The sandbox cannot reach OdiBet hosts, and no original game bundle is present locally.
+3. Permission for a human-supervised read-only browser inspection of the actual OdiBet Aviator page. A local compiled bundle is present, but its provenance and correspondence to the current OdiBet page are unverified; no live page was accessed.
 4. Documentation or a supervised example of the official Free Bets/Rewards ledger evidence used to verify awarded credits, plus the intended account/region rules.
 5. Approval of a persistent cloud provider/region, encrypted storage, monitoring/alert destination, and a 24/7 operating budget.
 
