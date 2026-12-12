@@ -10,6 +10,7 @@ __pycache__/
 *.py[cod]
 *.tsbuildinfo
 .venv/
+tools/odibet-discovery/.venv/
 .pytest_cache/
 
 # Local databases and logs

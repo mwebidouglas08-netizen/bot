@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import ipaddress
 import json
 import re
 import sys
@@ -17,163 +18,49 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
-PROMO_RE = re.compile(r"\b(rain|free[\s-]?bets?|claim(?:ed)?|expired|distributed)\b", re.I)
-FREE_BET_RE = re.compile(r"\bfree[\s-]?bets?\b", re.I)
-RAIN_RE = re.compile(r"\brain\b", re.I)
-CLAIM_RE = re.compile(r"\b(claim|claimed|already claimed|expired|distributed)\b", re.I)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BACKEND_PATH = str(REPO_ROOT / "backend")
+if BACKEND_PATH not in sys.path:
+    sys.path.insert(0, BACKEND_PATH)
+
+
+from app.services.odibet_monitoring.evidence_text import classify, sanitize_promo_text, state_hints
 
 # The page-side collector only examines visible rendered elements. It never
 # serializes page HTML, input values, links, cookies, storage, or network data.
-COLLECT_VISIBLE_DOM = r"""() => {
-  const visible = (el) => {
-    if (!el || !el.isConnected) return false;
-    const s = getComputedStyle(el);
-    const r = el.getBoundingClientRect();
-    return s.display !== 'none' && s.visibility !== 'hidden' && Number(s.opacity) > 0
-      && r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0
-      && r.top < innerHeight && r.left < innerWidth;
-  };
-  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
-  const phrase = /\b(rain|free[\s-]?bets?|claim(?:ed)?|expired|distributed)\b/i;
-  const messageLike = /(chat|message|bubble|comment)/i;
-  const promoNodes = [];
-  const all = Array.from(document.body ? document.body.querySelectorAll('*') : []);
-  for (const el of all) {
-    if (!visible(el)) continue;
-    // Avoid reading form controls and huge application/page containers.
-    if (/^(INPUT|TEXTAREA|SELECT|OPTION|SCRIPT|STYLE|SVG|PATH)$/.test(el.tagName)) continue;
-    const text = clean(el.innerText);
-    if (!text || text.length > 420 || !phrase.test(text)) continue;
-    // Keep one small leaf-ish text surface per visible message; parent wrappers
-    // often duplicate child text in Angular/React render trees.
-    const childHasPhrase = Array.from(el.children).some(ch => {
-      const t = clean(ch.innerText);
-      return t && t.length <= 420 && phrase.test(t);
-    });
-    if (childHasPhrase) continue;
-    let root = el;
-    let cur = el;
-    for (let depth = 0; depth < 5 && cur && cur.parentElement; depth++) {
-      cur = cur.parentElement;
-      if (!visible(cur)) break;
-      const ct = clean(cur.innerText);
-      const role = cur.getAttribute('role') || '';
-      const cls = typeof cur.className === 'string' ? cur.className : '';
-      const hasTime = !!cur.querySelector('time,[datetime]');
-      const hasAction = Array.from(cur.querySelectorAll('button,[role="button"]'))
-        .some(b => /claim|claimed|expired/i.test(clean(b.innerText) + ' ' + (b.getAttribute('aria-label') || '')));
-      if (ct.length <= 520 && (messageLike.test(cls) || /listitem|article/i.test(role) || hasTime || hasAction)) {
-        root = cur;
-        break;
-      }
-    }
-    const rootText = clean(root.innerText).slice(0, 520);
-    const classes = typeof root.className === 'string'
-      ? root.className.split(/\s+/).filter(Boolean).slice(0, 5) : [];
-    const role = root.getAttribute('role') || null;
-    const times = Array.from(root.querySelectorAll('time,[datetime]')).filter(visible).slice(0, 3).map(t => ({
-      datetime: t.getAttribute('datetime'),
-      text: clean(t.innerText).slice(0, 40)
-    }));
-    const controls = Array.from(root.querySelectorAll('button,[role="button"],a'))
-      .filter(visible).slice(0, 8).map(b => ({
-        tag: b.tagName.toLowerCase(),
-        role: b.getAttribute('role') || null,
-        label: clean(b.innerText || b.getAttribute('aria-label') || b.getAttribute('title')).slice(0, 64),
-        disabled: !!b.disabled || b.getAttribute('aria-disabled') === 'true',
-        class_hint: typeof b.className === 'string' ? b.className.split(/\s+/).filter(Boolean).slice(0, 4) : []
-      }));
-    const stateSnippets = rootText.match(/\b(?:already\s+claimed|claimed|distributed|expired|expiry|expires(?:\s+in(?:\s+\d+\s*(?:seconds?|minutes?|hours?|days?))?))\b/gi) || [];
-    promoNodes.push({
-      leaf_text: text.slice(0, 280),
-      state_snippets: stateSnippets.slice(0, 8),
-      tag: root.tagName.toLowerCase(),
-      role,
-      class_hint: classes,
-      times,
-      controls
-    });
-  }
+from app.services.odibet_monitoring.visible_dom import COLLECT_VISIBLE_DOM
 
-  let chatContainers = 0;
-  let ordinaryChatCandidateCount = 0;
-  const chatShape = [];
-  for (const el of all) {
-    if (!visible(el)) continue;
-    const cls = typeof el.className === 'string' ? el.className : '';
-    const role = el.getAttribute('role') || '';
-    if (!messageLike.test(cls) && !/listitem|log/i.test(role)) continue;
-    const text = clean(el.innerText);
-    if (!text || text.length > 520) continue;
-    const hasChatAncestor = el.parentElement && messageLike.test(
-      typeof el.parentElement.className === 'string' ? el.parentElement.className : ''
-    );
-    if (hasChatAncestor) continue;
-    chatContainers++;
-    if (!phrase.test(text)) ordinaryChatCandidateCount++;
-    if (chatShape.length < 12) chatShape.push({
-      tag: el.tagName.toLowerCase(), role: role || null,
-      class_hint: cls.split(/\s+/).filter(Boolean).slice(0, 5),
-      has_time: !!el.querySelector('time,[datetime]'),
-      has_button: !!el.querySelector('button,[role="button"]')
-    });
-  }
-  return {
-    frame_host: location.hostname,
-    promo_nodes: promoNodes.slice(0, 40),
-    chat_container_count: chatContainers,
-    ordinary_chat_candidate_count: ordinaryChatCandidateCount,
-    chat_container_shape: chatShape
-  };
-}"""
+
+def validate_cdp_endpoint(value: str) -> str:
+    """Reject remote CDP endpoints; this tool is restricted to local Chrome."""
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Invalid localhost CDP endpoint") from exc
+    host = (parsed.hostname or "").lower()
+    local = host == "localhost"
+    try:
+        local = local or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        pass
+    if (
+        parsed.scheme != "http"
+        or not local
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {"", "/"}
+        or parsed.query
+        or parsed.fragment
+        or port is None
+        or not 1 <= port <= 65535
+    ):
+        raise ValueError("CDP endpoint must be an HTTP URL on localhost or a loopback IP")
+    return value
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-def sanitize_promo_text(text: str) -> str:
-    """Retain promotion-focused suffixes while reducing sender leakage."""
-    text = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "[redacted-email]", text)
-    text = re.sub(r"(?<!\w)@[A-Za-z0-9_.-]{2,}", "[redacted-handle]", text)
-    lines = []
-    for line in re.split(r"[\r\n]+", text):
-        line = re.sub(r"\s+", " ", line).strip()
-        match = PROMO_RE.search(line)
-        if not match:
-            continue
-        # Drop prefixes such as a visible sender name before "Rain"/"Free Bet".
-        line = line[match.start():]
-        lines.append(line[:280])
-    return " | ".join(lines)[:520]
-
-
-def classify(text: str) -> str:
-    has_rain = bool(RAIN_RE.search(text))
-    has_free_bet = bool(FREE_BET_RE.search(text))
-    if has_rain and has_free_bet:
-        return "ambiguous_rain_and_free_bet"
-    if has_rain:
-        return "rain_candidate"
-    if has_free_bet:
-        return "free_bet_candidate"
-    if CLAIM_RE.search(text):
-        return "claim_or_promotion_status_candidate"
-    return "ordinary_chat_or_other"
-
-
-def state_hints(text: str, controls: list[dict]) -> list[str]:
-    joined = text + " " + " ".join(str(c.get("label", "")) for c in controls)
-    hints = []
-    if re.search(r"\b(expired|expiry|expires)\b", joined, re.I):
-        hints.append("expired_text_visible")
-    if re.search(r"\b(already\s+claimed|claimed|distributed)\b", joined, re.I):
-        hints.append("claimed_or_distributed_text_visible")
-    if any(re.search(r"\bclaim\b", str(c.get("label", "")), re.I) for c in controls):
-        hints.append("claim_control_visible_not_clicked")
-    if any(c.get("disabled") and re.search(r"claim", str(c.get("label", "")), re.I) for c in controls):
-        hints.append("claim_control_disabled")
-    return hints
 
 
 def emit(stream, record: dict) -> None:
@@ -182,6 +69,17 @@ def emit(stream, record: dict) -> None:
 
 
 async def run(args: argparse.Namespace) -> int:
+    if sys.version_info < (3, 11):
+        print("Python 3.11 or newer is required for discovery.", file=sys.stderr)
+        return 2
+    try:
+        validate_cdp_endpoint(args.cdp)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    if not 0.5 <= args.interval <= 60:
+        print("--interval must be between 0.5 and 60 seconds.", file=sys.stderr)
+        return 2
     try:
         from playwright.async_api import async_playwright
     except ImportError:

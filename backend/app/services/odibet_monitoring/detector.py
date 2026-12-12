@@ -19,6 +19,7 @@ _FREE_BET = re.compile(r"\bfree[\s-]?bets?\b", re.IGNORECASE)
 _FREE_BET_ANNOUNCEMENT = re.compile(
     r"(?:\b(?:you(?:['’]ve)?\s+got|you\s+have\s+got|received|awarded|new)\s+(?:a\s+)?free[\s-]?bets?\b"
     r"|\bfree[\s-]?bets?\s+(?:is|are|has|have)\s+(?:been\s+)?(?:awarded|received|available|released)\b"
+    r"|\bfree[\s-]?bets?\s+(?:available|awarded|received|released)\b"
     r"|\bclaim\s+(?:your\s+)?free[\s-]?bets?\b)",
     re.IGNORECASE,
 )
@@ -120,7 +121,7 @@ def _confidence(evidence: VisibleEvidence, structured: bool, message_type_known:
         return Confidence.HIGH
     if structured or (message_type_known and has_stable_identity):
         return Confidence.MEDIUM
-    if has_stable_identity and evidence.visible_timestamp:
+    if evidence.visible_timestamp:
         return Confidence.MEDIUM
     return Confidence.LOW
 

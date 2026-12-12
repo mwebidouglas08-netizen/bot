@@ -1,64 +1,60 @@
-# ODiBet Monitoring — Implementation Status
+# OdiBet monitoring implementation status
 
-**Updated:** 2026-12-11
+**Updated:** 2026-12-11 (UTC)
 **Branch:** `arena/849c16b7-bot`
-**Overall:** Preparatory read-only foundation only. Not connected to ODiBet, not deployed, and not 24/7 operational.
+**Production status:** Not deployed; no live OdiBet session was opened.
 
-## What works in this checkout
+## Status at a glance
 
-- Existing report and Chrome helper were re-read; the tracked compiled Aviator bundle was inspected without execution.
-- A generic, conservative promotion detection module accepts explicit visible evidence, distinguishes structured Rain/TicketRain and Free Bet evidence, ignores ordinary chat, records confidence/state/source, and produces deterministic SHA-256 event IDs.
-- Non-live sources (static bundle, fixtures, simulation, historical import) cannot enter the live notification/persistence path.
-- A dashboard notification outbox primitive and duplicate-key protection are prepared. The Supabase adapter uses owner/event uniqueness and only persists live UI events.
-- Credit verification is a separate module and requires live account-UI Free Bet entry evidence, an entry identifier, positive amount, currency/value unit, and an explicit ledger state. Claim-button/toast evidence is insufficient.
-- An additive Supabase migration draft includes RLS-protected owner-scoped event, notification, credit-verification, and worker-status tables. It is not applied to any project.
-- The existing dashboard has an OdiBet tab, explicitly marked disconnected and not a live feed.
+| Area | Status | Evidence / limitation |
+|---|---|---|
+| Repository integration | **IMPLEMENTED** | Read-only observer, worker orchestration, Supabase store, notification outbox, and dashboard panel are in this branch. |
+| Automated checks | **TESTED** | Backend suite: 60 passed, 2 skipped. Focused OdiBet/discovery tests: 25 passed and 7 subtests passed. Frontend production build and ESLint both pass. |
+| OdiBet selectors and actual promotions | **BLOCKED** | No supervised owner-authorized site session was accessed. UI findings/selectors are not claimed. Current observer collects allowlisted visible DOM text and uses conservative text classification. |
+| Supabase migration | **IMPLEMENTED / SYNTAX PARSED / NOT DATABASE VALIDATED** | Both additive SQL files passed PostgreSQL grammar parsing (`pglast`: 30 base and 51 runtime statements); neither was run against a database or applied. Base migration must precede the runtime migration. |
+| Notifications | **IMPLEMENTED / NOT LIVE VERIFIED** | Telegram outbox sender and retry/backoff code plus dashboard records exist; no provider delivery was attempted. |
+| Dashboard | **IMPLEMENTED / NOT LIVE VERIFIED** | Uses the existing signed-in Supabase browser client, owner-scoped RLS queries, Realtime subscriptions, and fallback polling. Requires migrations and Supabase Realtime publication. |
+| Worker hosting | **IMPLEMENTED / NOT DEPLOYED** | Docker worker and disabled-by-default Render background-worker template exist. No cloud worker, persistent profile, or credentials configured. |
+| Account-credit verification | **BLOCKED** | No authoritative account-ledger evidence was obtained. No balance, claim outcome, or credit is inferred from announcements. |
+| Claims / real-money betting | **DISABLED** | No claim automation is implemented; real-money betting remains disabled. Permission flags are required before observation. |
+| Windows setup | **IMPLEMENTED / NOT WINDOWS TESTED** | CMD and PowerShell setup scripts are present; Linux environment cannot verify them on Windows. |
+| Deployment | **NOT DEPLOYED** | Existing production deployment metadata from prior review is unrelated to this branch and does not include these changes. No deployment was initiated. |
 
-## Verification completed in this checkout
+## Implemented in this branch
 
-- Python compilation of the OdiBet package, focused tests, migration invariant test, and Chrome discovery helper: passed.
-- Read-only Chrome helper unit tests: **3 passed**; the helper's CDP connection attempt still failed because no sandbox Chrome process/endpoint was available.
-- Focused monitoring and migration tests: **13 passed**.
-- Full existing backend test suite: **52 passed, 2 skipped**. One existing Starlette/httpx deprecation warning was emitted.
-- Frontend ESLint: passed.
-- Frontend optimized Next.js production build and TypeScript check: passed.
-- `git diff --check`: passed.
-- The migration received static invariant checks only. It has **not** been run against PostgreSQL/Supabase or applied to any project.
-- No browser observation, live integration, production database, or deployment test has been performed.
+- Shared visible-DOM extraction and sanitized promotion evidence helpers.
+- Conservative Rain and Free Bet announcement classification, event fingerprints, confidence, lifecycle state changes, and deduplication.
+- Persistent-profile Playwright observer restricted to an explicitly configured HTTPS host; login expiry, access challenges, closed pages, and unexpected hosts stop or degrade observation for manual action. It does not sign in, click claims, bypass protections, or collect credentials.
+- Worker lifecycle with explicit opt-in environment gates, a per-owner lease, status/heartbeat fields, reconnect backoff, error codes, and clean shutdown.
+- Additive Supabase SQL for configurations, state history, error/audit history, leases, and Telegram retry/claim RPCs and RLS policies.
+- Telegram notification sender/outbox retry logic and dashboard notifications.
+- Dashboard OdiBet panel with event, notification, worker, health, and confirmed-credit views; no cash balance read.
+- Separate Docker worker and opt-in Render blueprint template.
 
-## What remains unimplemented
+## Tests executed
 
-- No authorized live OdiBet/Chrome observation, stable live selectors, true announcement classification, or eligibility/expiry semantics.
-- No continuous browser monitor, cloud worker process, secret manager/profile encryption, worker lease, crash recovery, or reconnect loop.
-- No FastAPI read/status/event endpoints for OdiBet and no dynamic dashboard-to-Supabase event queries; the new dashboard panel is currently a truthful disconnected placeholder.
-- No external notification delivery provider; current service only prepares/deduplicates a dashboard outbox record. No destination was supplied/configured.
-- No account-side Free Bet UI/ledger observation and no confirmed awarded credit.
-- No claim attempt or automated claim module, by design.
-- No production DB migration, worker deployment, or Vercel/Railway/Render configuration change.
+- `PYTHONPATH=backend .venv/bin/pytest -q backend/tests`: **60 passed, 2 skipped** (one pre-existing Starlette/httpx deprecation warning).
+- Focused suite `backend/tests/test_odibet_monitoring.py backend/tests/test_odibet_worker.py backend/tests/test_odibet_monitoring_migration.py tools/odibet-discovery/test_readonly_chrome_discovery.py`: **25 passed, 7 subtests passed**.
+- Python `compileall` passed for monitoring and discovery modules.
+- `npm run build` and `npm run lint` in `frontend/`: both passed.
+- PostgreSQL grammar parser accepted 30 base-migration and 51 runtime-migration statements. This is syntax parsing only, not a live schema/migration rehearsal.
+- These are synthetic/local code checks only. They do not verify a live OdiBet session, live notification delivery, database migration execution, Windows behavior, or deployment.
 
-## Manual actions required from the account owner
+## Production dashboard / worker status
 
-1. Obtain ODiBet's permission for supervised automated UI observation and for cloud-hosted browser use. Ask separately about scripted claims; do not infer permission from the compiled bundle.
-2. On Windows, set up a dedicated Chrome profile with CDP bound to loopback as documented in `tools/odibet-discovery/README.md`; manually sign in and navigate to Aviator. Do not send credentials or session files.
-3. Run the read-only helper locally. The agent sandbox cannot reach the laptop's Chrome. Review JSONL locally and provide only redacted promotion text/DOM notes if authorized.
-4. Identify the account's Free Bets/Rewards ledger and the visible evidence needed to correlate a promotion and awarded amount.
-5. Choose a notification destination and approve a persistent hosting region/provider, encrypted persistent storage, and operating budget.
+- **Supabase:** prior health check reported existing services as healthy. OdiBet migrations were not applied; current OdiBet database state is therefore not validated.
+- **Dashboard:** new panel is source code on this branch; not released to production.
+- **Worker:** not running and not deployed.
+- **Browser/authentication:** no cloud browser profile exists; authentication state is unknown.
+- **Telegram:** not configured and no message sent.
+- **Credits:** none verified.
 
-## Permission and deployment state
+## Remaining gates
 
-- ODiBet automated-observation permission: **unknown/not established**.
-- Automated-claim permission: **unknown/not established; claiming disabled and unimplemented**.
-- Worker deployment: **not deployed**.
-- 24/7 operation while laptop is off: **not operational**. It requires a separately deployed persistent worker after policy/session validation.
-- Supabase migration: **draft only; not applied**.
-- Production dashboard configuration: **unchanged**.
-- `REAL_MONEY_ENABLED`: remains false; no betting behavior changed.
-
-## Deployment requirements before any production launch
-
-- Written ODiBet permission, approved cloud-session process, and an owner-supervised live discovery result.
-- Authorized staging project for applying/testing the migration and RLS; production approval before applying it there.
-- A distinct one-replica Railway/Render worker service, Playwright Chromium image, persistent encrypted storage, secret manager, restart policy, health checks, and manual reauthentication alert path.
-- Owner-scoped event/read APIs and dashboard Realtime/polling implementation; notification delivery state and provider integration; migration and lease/recovery tests.
-- Staging tests for auth expiry, RLS isolation, idempotent replay, duplicate workers, restarts, crashes, and error handling.
-- No unattended claim workflow unless and until separately authorized and independently credit-verified.
+1. Confirm in writing that OdiBet permits the intended automated UI observation, and that the owner authorizes their own cloud-session profile. Do not provide secrets in chat.
+2. Run supervised, local, read-only discovery and review the actual candidate UI evidence before setting any host allowlist. Never bypass CAPTCHA, MFA, or anti-bot protections.
+3. Review and validate both additive migrations against an authorized non-production Supabase project; apply the base migration first, then runtime migration. Production application requires a separate explicit approval.
+4. Run final frontend build/lint and the full backend suite after final edits.
+5. Set up a persistent worker host with a protected durable volume and manually provisioned authorized session. Do not copy local browser cookies/profile to cloud or expose them to the repository.
+6. Configure Telegram only with explicit owner consent, then test on a private test destination. Never log bot token or chat credentials.
+7. Deploy only after approval and verify actual deployment/worker status using the provider dashboards.
