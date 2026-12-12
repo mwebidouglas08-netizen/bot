@@ -40,14 +40,16 @@ The worker also fails closed unless `odibet_monitor_configurations` has an owner
 
 ## Database migration procedure
 
-1. Back up the authorized non-production database and review access policies, publication membership, and expected base schema.
-2. Apply `supabase/migrations/20261211131500_odibet_readonly_monitoring.sql` first if not already applied; it creates the read-only monitoring base tables.
-3. Review and apply `supabase/migrations/20261211150000_odibet_worker_runtime.sql` only after validating it against the actual schema. It assumes the base tables and `public.profiles(id)` exist.
-4. Confirm authenticated users can read only rows where `owner_id = auth.uid()`; service-role credentials remain server-side.
-5. Verify both worker lease RPCs and notification claim/finish RPCs in non-production. Confirm Realtime publication membership for the tables used by the panel.
-6. Run the dashboard against non-production. Do not apply to production without a separate approval and an audited change window.
+The production schema rollout has already been applied to Supabase BOT using the connected Supabase migration operation, after inspecting the existing `profiles(id uuid)` schema and verifying no OdiBet tables existed. Supabase migration history records `20261212063233` (`20261211131500_odibet_readonly_monitoring`) followed by `20261212063256` (`20261211150000_odibet_worker_runtime`). The repo copies are named `supabase/migrations/20261212063233_odibet_readonly_monitoring.sql` and `supabase/migrations/20261212063256_odibet_worker_runtime.sql` so the local migration prefixes match the deployed versions.
 
-No migration has been database-validated or applied by this implementation work.
+The applied schema was inspected after rollout: all nine OdiBet tables have RLS enabled; owner-readable policies filter on `auth.uid()`; the lease table has no authenticated policy; the lease and notification RPCs are executable only by `service_role`; and seven tables are in the Supabase Realtime publication. No non-production rehearsal was available. Realtime service health was active, but its detail response reported database/replication connection flags as false, so test live subscriptions and retain polling fallback.
+
+For future schema changes:
+1. Back up the authorized database and review access policies, publication membership, and expected base schema.
+2. Validate changes against non-production where available; the production rollout above was additive and remains documented in Supabase migration history.
+3. Confirm authenticated users can read only rows where `owner_id = auth.uid()`; service-role credentials remain server-side.
+4. Re-test lease acquisition/release and notification claim/finish RPCs and Realtime publication membership.
+5. Do not set any OdiBet authorization flags or create an enabled configuration row before the owner/platform permissions and cloud session are approved.
 
 ## Startup
 

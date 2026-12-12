@@ -203,6 +203,7 @@ def test_supabase_store_only_accepts_live_events_and_hashes_credit_entry_ids():
     assert store.enqueue_dashboard_notification(OWNER, live) is False
     notification_row = next(row for table, row, _ in client.inserted if table == "odibet_notifications")
     assert notification_row["delivery_status"] == "queued"
+    assert f"Event ID: {live.event_id}" in notification_row["body"]
     assert "not a claim" in notification_row["body"]
     with pytest.raises(ValueError):
         store.record_live_promotion(OWNER, detect_promotion(evidence(source=ObservationSource.FIXTURE)))

@@ -107,6 +107,8 @@ def _status(evidence: VisibleEvidence) -> PromotionStatus:
         return PromotionStatus.EXPIRED
     if re.search(r"\b(unavailable|not available)\b", text):
         return PromotionStatus.UNAVAILABLE
+    if re.search(r"\bavailable\b", text):
+        return PromotionStatus.AVAILABLE
     if evidence.claim_control_visible and not evidence.claim_control_disabled:
         return PromotionStatus.AVAILABLE
     if evidence.claim_control_disabled:

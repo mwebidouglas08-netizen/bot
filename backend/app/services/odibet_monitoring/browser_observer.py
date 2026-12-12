@@ -31,6 +31,33 @@ ACCESS_STATE_JS = r"""() => {
   };
 }"""
 
+INSTALL_MUTATION_OBSERVER_JS = r"""() => {
+  const install = () => {
+    const target = document.body;
+    if (!target) return;
+    const key = '__odibetVisibleMutationState';
+    const prior = window[key];
+    if (prior && prior.target === target && prior.observer) return;
+    if (prior?.observer) prior.observer.disconnect();
+    const state = { target, version: 0, observer: null };
+    state.observer = new MutationObserver(records => {
+      if (records.length) state.version += 1;
+    });
+    state.observer.observe(target, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'aria-hidden', 'aria-live', 'hidden']
+    });
+    Object.defineProperty(window, key, { value: state, configurable: true });
+  };
+  if (document.body) install();
+  else document.addEventListener('DOMContentLoaded', install, { once: true });
+}"""
+
+MUTATION_VERSION_JS = "() => window.__odibetVisibleMutationState?.version ?? null"
+
 
 def _parse_visible_time(nodes: list[dict], fallback: datetime) -> datetime | None:
     for node in nodes[:3]:
@@ -80,6 +107,7 @@ class PlaywrightVisibleObserver:
         self._playwright = None
         self._context = None
         self._page = None
+        self._mutation_versions: dict[int, int] = {}
 
     async def start(self) -> None:
         try:
@@ -94,18 +122,28 @@ class PlaywrightVisibleObserver:
                 headless=self.headless,
                 args=["--disable-dev-shm-usage", "--no-sandbox"],
             )
+            await self._context.add_init_script(INSTALL_MUTATION_OBSERVER_JS)
             pages = self._context.pages
             self._page = pages[0] if pages else await self._context.new_page()
-            if not self._page.url or self._page.url == "about:blank":
+            self._page.on("framenavigated", self._on_frame_navigated)
+            if not self._page.url or self._page.url != self.aviator_url:
                 await self._page.goto(self.aviator_url, wait_until="domcontentloaded", timeout=45_000)
             self._validate_current_host()
             await self._check_access_state()
+            for frame in list(self._page.frames):
+                try:
+                    await frame.evaluate(INSTALL_MUTATION_OBSERVER_JS)
+                except Exception:
+                    continue
         except ManualInterventionRequired:
             await self.close()
             raise
         except Exception as exc:
             await self.close()
             raise BrowserSessionDisconnected("browser_start_failed") from exc
+
+    def _on_frame_navigated(self, frame) -> None:
+        self._mutation_versions.pop(id(frame), None)
 
     def _validate_current_host(self) -> None:
         if self._page is None:
@@ -130,7 +168,13 @@ class PlaywrightVisibleObserver:
         self._validate_current_host()
         await self._check_access_state()
         evidence: list[VisibleEvidence] = []
-        for frame in list(self._page.frames):
+        active_frames = list(self._page.frames)
+        active_ids = {id(frame) for frame in active_frames}
+        self._mutation_versions = {
+            frame_id: version for frame_id, version in self._mutation_versions.items()
+            if frame_id in active_ids
+        }
+        for frame in active_frames:
             if frame != self._page.main_frame:
                 try:
                     frame_element = await frame.frame_element()
@@ -144,6 +188,17 @@ class PlaywrightVisibleObserver:
                 except Exception:
                     continue
             try:
+                version = await frame.evaluate(MUTATION_VERSION_JS)
+                if not isinstance(version, int):
+                    await frame.evaluate(INSTALL_MUTATION_OBSERVER_JS)
+                    version = await frame.evaluate(MUTATION_VERSION_JS)
+                if not isinstance(version, int):
+                    continue
+                frame_id = id(frame)
+                previous_version = self._mutation_versions.get(frame_id)
+                self._mutation_versions[frame_id] = version
+                if previous_version == version:
+                    continue
                 result = await frame.evaluate(COLLECT_VISIBLE_DOM)
             except Exception:
                 continue

@@ -5,7 +5,10 @@ from pathlib import Path
 
 import pytest
 
-from app.services.odibet_monitoring.browser_observer import ManualInterventionRequired
+from app.services.odibet_monitoring.browser_observer import (
+    BrowserSessionDisconnected,
+    ManualInterventionRequired,
+)
 from app.services.odibet_monitoring.notifications import (
     DashboardNotification,
     NotificationDeliveryError,
@@ -59,9 +62,10 @@ def evidence():
 
 
 class FakeObserver:
-    def __init__(self, items=None, start_error=None):
+    def __init__(self, items=None, start_error=None, observe_error=None):
         self.items = items or []
         self.start_error = start_error
+        self.observe_error = observe_error
         self.started = 0
         self.closed = 0
         self.observed = 0
@@ -73,6 +77,8 @@ class FakeObserver:
 
     async def observe_once(self):
         self.observed += 1
+        if self.observe_error:
+            raise self.observe_error
         return self.items
 
     async def close(self):
@@ -140,6 +146,46 @@ async def test_worker_persists_and_queues_only_new_live_detection_then_stops_cle
     assert store.releases == 1
     assert store.statuses[-1]["worker_state"] == "stopped"
     assert any(code == "promotion_detected" for code, _ in store.audits)
+
+
+@run_async
+async def test_worker_exhausts_browser_reconnects_and_preserves_degraded_state():
+    observer = FakeObserver(observe_error=BrowserSessionDisconnected("page_closed"))
+    store = FakeStore()
+    worker = OdiBetWorker(
+        settings=settings(max_reconnects=1), observer=observer, store=store,
+    )
+    await worker.run(asyncio.Event())
+    assert observer.started == 2
+    assert observer.closed >= 2
+    assert store.statuses[-1]["worker_state"] == "degraded"
+    assert store.statuses[-1]["last_error_code"] == "browser_reconnect_limit"
+    assert store.statuses[-1]["worker_process_alive"] is False
+    assert store.statuses[-1]["browser_state"] == "disconnected"
+    assert store.releases == 1
+
+
+@run_async
+async def test_worker_does_not_observe_after_lease_is_lost():
+    class LostLeaseStore(FakeStore):
+        def __init__(self):
+            super().__init__()
+            self.lease_calls = 0
+
+        def try_acquire_worker_lease(self, owner_id, worker_id, lease_seconds):
+            self.lease_calls += 1
+            return self.lease_calls == 1
+
+    observer = FakeObserver([evidence()])
+    store = LostLeaseStore()
+    worker = OdiBetWorker(settings=settings(), observer=observer, store=store)
+    await worker.run(asyncio.Event())
+    assert store.lease_calls == 2
+    assert observer.started == 0
+    assert store.statuses[-1]["worker_state"] == "degraded"
+    assert store.statuses[-1]["last_error_code"] == "worker_lease_lost"
+    assert store.statuses[-1]["worker_process_alive"] is False
+    assert store.releases == 1
 
 
 @run_async

@@ -63,7 +63,7 @@ COLLECT_VISIBLE_DOM = r"""() => {
         disabled: !!b.disabled || b.getAttribute('aria-disabled') === 'true',
         class_hint: typeof b.className === 'string' ? b.className.split(/\s+/).filter(Boolean).slice(0, 4) : []
       }));
-    const stateSnippets = rootText.match(/\b(?:already\s+claimed|claimed|distributed|expired|expiry|expires(?:\s+in(?:\s+\d+\s*(?:seconds?|minutes?|hours?|days?))?))\b/gi) || [];
+    const stateSnippets = rootText.match(/\b(?:already\s+claimed|claimed|distributed|available|unavailable|not\s+available|expired|expiry|expires(?:\s+in(?:\s+\d+\s*(?:seconds?|minutes?|hours?|days?))?))\b/gi) || [];
     promoNodes.push({
       leaf_text: text.slice(0, 280),
       state_snippets: stateSnippets.slice(0, 8),
