@@ -310,11 +310,8 @@ async def run(args: argparse.Namespace) -> int:
                 "page_host": host, "unique_observations": max(0, len(seen))
             })
             stream.close()
-            # Disconnecting Playwright's CDP client must not close the owner's Chrome.
-            try:
-                await browser.close()
-            except Exception:
-                pass
+            # Do not call browser.close(): the CDP target belongs to the owner.
+            # Exiting async_playwright below tears down only this local client.
     return 0
 
 

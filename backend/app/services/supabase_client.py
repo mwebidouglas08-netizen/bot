@@ -124,6 +124,23 @@ class SupabaseService:
         data = response.json()
         return data[0] if data else None
 
+    def upsert(self, table: str, row: dict[str, Any], *, on_conflict: str) -> dict[str, Any] | None:
+        if not table.replace("_", "").isalnum():
+            raise ValueError("Invalid table name")
+        conflict_columns = [column.strip() for column in on_conflict.split(",")]
+        if not conflict_columns or any(not column.replace("_", "").isalnum() for column in conflict_columns):
+            raise ValueError("Invalid conflict column")
+        query = f"?on_conflict={quote(','.join(conflict_columns), safe=',')}"
+        response = httpx.post(
+            f"{self.url}/rest/v1/{table}{query}",
+            json=row,
+            headers=self._headers("resolution=merge-duplicates,return=representation"),
+            timeout=self.timeout,
+        )
+        response.raise_for_status()
+        data = response.json()
+        return data[0] if data else None
+
     def get_user(self, access_token: str) -> dict[str, Any] | None:
         """Validate a Supabase access token with Auth; never trust decoded claims alone."""
         anon_key = os.getenv("NEXT_PUBLIC_SUPABASE_ANON_KEY") or os.getenv("SUPABASE_ANON_KEY", "")

@@ -24,7 +24,7 @@ A local, read-only Playwright/CDP discovery helper is prepared at `tools/odibet-
 
 ### Live interface: not observed
 
-No Chrome account session or ODiBet page was supplied to this environment. Consequently, there is no verified live DOM tree, chat selector, message container, iframe origin, timestamp format, or rendered control. No observation is claimed for the actual current ODiBet UI.
+No Chrome account session or ODiBet page was supplied to this environment. This agent runs in a sandboxed Linux workspace and cannot access the owner's Windows Chrome. I checked for Chrome/Chromium processes and attempted the helper against `http://127.0.0.1:9222`; there was no local browser process and CDP refused the connection (helper exit code 2). No ODiBet page, credential, cookie, or session data was accessed. Consequently, there is no verified live DOM tree, chat selector, message container, iframe origin, timestamp format, or rendered control.
 
 ### Static bundle findings
 
@@ -109,7 +109,7 @@ The helper is designed to:
 
 It does not navigate, click, type, submit, read cookies or browser storage, access network traffic, use internal event/API names, upload logs, or store screenshots. Handles/emails and sender prefixes are redacted on a best-effort basis; any generated logs still require local review and must not be committed/shared without redaction. A local CDP endpoint grants browser-control capability to local processes, so it must remain bound to `127.0.0.1` and the dedicated Chrome profile must be protected.
 
-**The helper has not been run against OdiBet.** It is a preparation tool, not evidence of selectors working, not an always-on monitor, and not a cloud browser. The owner should run it only after permission to observe is confirmed, inspect the generated local JSONL, and provide a redacted export or verified selector notes if further development is authorized.
+**The helper was executed in the sandbox, but could not attach to Chrome; it has not been run against OdiBet.** The sandbox has no access to the owner's Windows browser, and the local CDP endpoint was closed. It remains a preparation tool, not evidence of selectors working, not an always-on monitor, and not a cloud browser. The owner can run it locally after installing its isolated dependency and launching a dedicated loopback-debug Chrome profile, manually signing in, and navigating to Aviator. Run the host-only tab listing first, then `python tools/odibet-discovery/readonly_chrome_discovery.py --page-index N --output "$env:LOCALAPPDATA\odibet-discovery.jsonl"` in PowerShell. Do this only after observation permission is confirmed; inspect and redact the local JSONL before sharing.
 
 ## 7. Existing project integration points
 
@@ -188,7 +188,7 @@ Existing Next.js dashboard (Vercel)
 - Repository inspection: completed.
 - Supabase live schema/RLS/Realtime metadata inspection: completed read-only.
 - Static bundle string/component inspection: completed; provenance unverified and file not executed.
-- Playwright discovery tool prepared: completed; Python syntax compilation, JavaScript collector syntax check, and three helper unit tests passed. Playwright is not installed in this repository environment, and no browser/CDP or OdiBet run was performed.
+- Playwright discovery helper: Python syntax compilation, JavaScript collector syntax check, and its helper unit tests passed. A temporary Playwright install was used to try the local CDP connection; Chrome was absent and the connection failed. No OdiBet browser observation was performed.
 - Authorized OdiBet browser observation: **not performed**.
 - Automation permission: **not established**.
 - Real claim, credit verification, production migration/deployment, and production readiness: **not performed / not approved**.
