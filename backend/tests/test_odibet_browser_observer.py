@@ -10,7 +10,8 @@ from app.services.odibet_monitoring.visible_dom import COLLECT_VISIBLE_DOM
 
 
 class FakeFrame:
-    def __init__(self):
+    def __init__(self, url="https://odibet.example/aviator"):
+        self.url = url
         self.version = 0
         self.collects = 0
 
@@ -53,7 +54,7 @@ def test_observer_scans_initial_dom_and_new_mutations_only():
         )
         observer._page = FakePage(frame)
 
-        async def no_auth_challenge():
+        async def no_auth_challenge(frame=None):
             return None
 
         observer._check_access_state = no_auth_challenge
@@ -84,3 +85,46 @@ def test_observer_rejects_non_allowlisted_or_non_https_target():
             pass
         else:
             raise AssertionError("unsafe target was accepted")
+
+
+def test_observer_never_reads_unapproved_iframe_origin():
+    async def run():
+        main = FakeFrame("https://odibet.example/aviator")
+        external = FakeFrame("https://third-party.example/widget")
+        observer = PlaywrightVisibleObserver(
+            aviator_url="https://odibet.example/aviator",
+            allowed_hosts={"odibet.example"},
+            profile_dir=str(Path("/tmp/unused-odibet-test-profile")),
+        )
+        observer._page = FakePage(main)
+        observer._page.frames.append(external)
+
+        async def no_auth_challenge(frame=None):
+            return None
+
+        observer._check_access_state = no_auth_challenge
+        await observer.observe_once()
+        assert main.collects == 1
+        assert external.collects == 0
+
+    asyncio.run(run())
+
+
+def test_observer_rejects_http_redirect_even_when_hostname_matches():
+    observer = PlaywrightVisibleObserver(
+        aviator_url="https://odibet.example/aviator",
+        allowed_hosts={"odibet.example"},
+        profile_dir="/tmp/unused-odibet-test-profile",
+    )
+    class HttpMainFrame:
+        url = "http://odibet.example/aviator"
+    observer._page = type("Page", (), {
+        "main_frame": HttpMainFrame(),
+        "is_closed": lambda self: False,
+    })()
+    try:
+        observer._validate_current_host()
+    except Exception as exc:
+        assert getattr(exc, "code", None) == "unexpected_host"
+    else:
+        raise AssertionError("HTTP redirect was accepted")

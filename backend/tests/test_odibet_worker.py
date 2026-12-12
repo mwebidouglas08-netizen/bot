@@ -246,7 +246,7 @@ def test_worker_environment_requires_explicit_flags_and_exact_https_host():
         "ODIBET_OWNER_ID": OWNER,
         "ODIBET_AVIATOR_URL": "https://odibet.example/aviator",
         "ODIBET_ALLOWED_HOSTS": "odibet.example",
-        "ODIBET_PROFILE_DIR": "/var/lib/odibet/profile",
+       "ODIBET_PROFILE_DIR": str(Path.cwd() / "odibet-test-profile"),
     }
     settings_value = WorkerSettings.from_env(base)
     assert settings_value.owner_id == OWNER
