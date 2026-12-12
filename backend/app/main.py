@@ -1,4 +1,4 @@
-
+﻿
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +20,7 @@ from .security.auth import ensure_admin_user
 from .security.supabase_auth import require_supabase_user
 from .security.rate_limit import rate_limit_dependency
 from .services.game_monitor import monitor_loop, monitor_state
-from .api.routes import health, auth, rounds, fairness, strategies, analytics, settings as settings_route
+from .api.routes import health, auth, rounds, fairness, strategies, analytics, settings as settings_route, odibet
 
 
 class ConnectionManager:
@@ -187,6 +187,7 @@ app.include_router(fairness.router, prefix="/api", tags=["fairness"])
 app.include_router(strategies.router, prefix="/api", tags=["strategies"])
 app.include_router(analytics.router, prefix="/api", tags=["analytics"])
 app.include_router(settings_route.router, prefix="/api", tags=["settings"])
+app.include_router(odibet.router, prefix="/api", tags=["odibet"])
 
 
 @app.get("/api/auth/supabase/me")
@@ -219,3 +220,4 @@ async def ws_live(websocket: WebSocket):
         manager.disconnect(websocket)
     except Exception:
         manager.disconnect(websocket)
+

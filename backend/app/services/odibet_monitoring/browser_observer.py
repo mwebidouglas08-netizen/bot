@@ -131,6 +131,11 @@ class PlaywrightVisibleObserver:
             self._validate_current_host()
             await self._check_access_state()
             for frame in list(self._page.frames):
+                # Do not inject scripts into third-party frames. Game providers may
+                # use an iframe, but its exact HTTPS host must be explicitly
+                # approved and added to ODIBET_ALLOWED_HOSTS after discovery.
+                if not self._frame_host_allowed(frame):
+                    continue
                 try:
                     await frame.evaluate(INSTALL_MUTATION_OBSERVER_JS)
                 except Exception:
@@ -145,18 +150,29 @@ class PlaywrightVisibleObserver:
     def _on_frame_navigated(self, frame) -> None:
         self._mutation_versions.pop(id(frame), None)
 
+    def _frame_host_allowed(self, frame) -> bool:
+        """Return true only for explicitly allowlisted HTTPS frame origins."""
+        try:
+            parsed = urlsplit(str(frame.url))
+            host = (parsed.hostname or "").lower().rstrip(".")
+            return parsed.scheme == "https" and host in self.allowed_hosts
+        except Exception:
+            return False
+
     def _validate_current_host(self) -> None:
         if self._page is None:
             raise BrowserSessionDisconnected("page_unavailable")
-        current_host = (urlsplit(self._page.url).hostname or "").lower()
-        if current_host not in self.allowed_hosts:
+        if not self._frame_host_allowed(self._page.main_frame):
             raise ManualInterventionRequired("unexpected_host")
 
-    async def _check_access_state(self) -> None:
+    async def _check_access_state(self, frame=None) -> None:
         if self._page is None or self._page.is_closed():
             raise BrowserSessionDisconnected("page_closed")
+        target = frame or self._page.main_frame
+        if not self._frame_host_allowed(target):
+            raise ManualInterventionRequired("unexpected_host")
         try:
-            state = await self._page.evaluate(ACCESS_STATE_JS)
+            state = await target.evaluate(ACCESS_STATE_JS)
         except Exception as exc:
             raise BrowserSessionDisconnected("page_unresponsive") from exc
         if state.get("challenge_required"):
@@ -166,7 +182,6 @@ class PlaywrightVisibleObserver:
 
     async def observe_once(self) -> list[VisibleEvidence]:
         self._validate_current_host()
-        await self._check_access_state()
         evidence: list[VisibleEvidence] = []
         active_frames = list(self._page.frames)
         active_ids = {id(frame) for frame in active_frames}
@@ -175,6 +190,12 @@ class PlaywrightVisibleObserver:
             if frame_id in active_ids
         }
         for frame in active_frames:
+            # Restrict both DOM reads and challenge checks to the exact approved
+            # HTTPS hosts. An unrelated payment, analytics, or embedded frame
+            # must never be inspected merely because it is visible.
+            if not self._frame_host_allowed(frame):
+                continue
+            await self._check_access_state(frame)
             if frame != self._page.main_frame:
                 try:
                     frame_element = await frame.frame_element()

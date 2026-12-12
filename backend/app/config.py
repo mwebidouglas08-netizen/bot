@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import os
 from functools import lru_cache
@@ -33,6 +33,12 @@ class Settings(BaseSettings):
     monitor_source: str = "import"
     monitor_poll_seconds: float = 2.0
     run_monitor_worker: bool = False
+
+    # OdiBet read-only monitoring (worker -> API ingestion)
+    odibet_worker_token: Optional[str] = None
+    odibet_owner_user_id: Optional[str] = None
+    telegram_bot_token: Optional[str] = None
+    telegram_chat_id: Optional[str] = None
 
     max_stake: float = 100.0
     max_session_exposure: float = 1000.0
@@ -84,3 +90,5 @@ class Settings(BaseSettings):
 @lru_cache()
 def get_settings() -> Settings:
     return Settings()
+
+
