@@ -24,7 +24,7 @@ function errorKind(error: { code?: string; message?: string } | null) {
 }
 
 function Status({ value }: { value: string }) {
-  const positive = ["observing", "valid", "delivered", "ready"].includes(value);
+  const positive = ["observing", "valid", "delivered", "ready", "realtime_subscribed"].includes(value);
   const negative = ["blocked", "expired", "failed", "reauth_required", "degraded"].includes(value);
   return <span className={`status-pill ${positive ? "status-good" : negative ? "status-bad" : "status-warn"}`}><i />{value.replaceAll("_", " ")}</span>;
 }
@@ -40,6 +40,7 @@ function Card({ title, children, className = "" }: { title: string; children: Re
 export default function OdiBetMonitorPanel() {
   const [panelState, setPanelState] = useState<PanelState>("loading");
   const [worker, setWorker] = useState<Row | null>(null);
+  const [configuration, setConfiguration] = useState<Row | null>(null);
   const [events, setEvents] = useState<Row[]>([]);
   const [notifications, setNotifications] = useState<Row[]>([]);
   const [credits, setCredits] = useState<Row[]>([]);
@@ -58,9 +59,12 @@ export default function OdiBetMonitorPanel() {
 
     const refresh = async () => {
       if (!ownerId) return;
-      const [workerResult, eventResult, notificationResult, creditResult, errorResult] = await Promise.all([
+      const [workerResult, configurationResult, eventResult, notificationResult, creditResult, errorResult] = await Promise.all([
         client.from("odibet_worker_status")
           .select("worker_state,auth_state,browser_state,worker_process_alive,worker_id,last_heartbeat,last_observed_at,last_successful_observation_at,worker_started_at,reconnect_count,last_error_code")
+          .eq("owner_id", ownerId).maybeSingle(),
+        client.from("odibet_monitor_configurations")
+          .select("monitor_enabled,observation_authorized,cloud_session_authorized,notification_channels,updated_at")
           .eq("owner_id", ownerId).maybeSingle(),
         client.from("odibet_promotion_events")
           .select("id,event_id,promotion_type,promotion_status,confidence,identity_quality,display_text,amount_display,observed_at,visible_timestamp,expires_at,source_kind")
@@ -76,11 +80,11 @@ export default function OdiBetMonitorPanel() {
           .eq("owner_id", ownerId).order("occurred_at", { ascending: false }).limit(10),
       ]);
       if (!active) return;
-      const errorsFound = [workerResult.error, eventResult.error, notificationResult.error, creditResult.error, errorResult.error].filter(Boolean);
+      const errorsFound = [workerResult.error, configurationResult.error, eventResult.error, notificationResult.error, creditResult.error, errorResult.error].filter(Boolean);
       const missingSchema = errorsFound.some((error) => errorKind(error) === "schema_missing");
       if (missingSchema) {
         setPanelState("schema_missing");
-        setWorker(null); setEvents([]); setNotifications([]); setCredits([]); setErrors([]);
+        setWorker(null); setConfiguration(null); setEvents([]); setNotifications([]); setCredits([]); setErrors([]);
         return;
       }
       if (errorsFound.length) {
@@ -88,6 +92,7 @@ export default function OdiBetMonitorPanel() {
         return;
       }
       setWorker(workerResult.data as Row | null);
+      setConfiguration(configurationResult.data as Row | null);
       setEvents((eventResult.data || []) as Row[]);
       setNotifications((notificationResult.data || []) as Row[]);
       setCredits((creditResult.data || []) as Row[]);
@@ -109,6 +114,7 @@ export default function OdiBetMonitorPanel() {
         await refresh();
         if (!active) return;
         channel = client.channel(`odibet-monitor-${ownerId}`)
+          .on("postgres_changes", { event: "*", schema: "public", table: "odibet_monitor_configurations", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
           .on("postgres_changes", { event: "*", schema: "public", table: "odibet_promotion_events", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
           .on("postgres_changes", { event: "*", schema: "public", table: "odibet_notifications", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
           .on("postgres_changes", { event: "*", schema: "public", table: "odibet_credit_verifications", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
@@ -176,6 +182,17 @@ export default function OdiBetMonitorPanel() {
         {typeof worker?.last_error_code === "string" && <p className="text-xs text-amber-200 mt-3">Last safe error code: {text(worker.last_error_code)}</p>}
       </Card>
 
+      <Card title="Worker setup gates">
+        <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+          <div><dt className="text-slate-400">Configuration record</dt><dd>{configuration ? "Present" : "Missing · defaults closed"}</dd></div>
+          <div><dt className="text-slate-400">Monitor enabled flag</dt><dd><Status value={configuration?.monitor_enabled === true ? "enabled" : "disabled"} /></dd></div>
+          <div><dt className="text-slate-400">Observation authorization flag</dt><dd><Status value={configuration?.observation_authorized === true ? "enabled" : "disabled"} /></dd></div>
+          <div><dt className="text-slate-400">Cloud-session authorization flag</dt><dd><Status value={configuration?.cloud_session_authorized === true ? "enabled" : "disabled"} /></dd></div>
+          <div><dt className="text-slate-400">Notification channels</dt><dd>{Array.isArray(configuration?.notification_channels) ? configuration.notification_channels.join(", ") || "None" : "dashboard (default)"}</dd></div>
+        </dl>
+        <p className="mt-3 text-xs text-amber-200">These are stored application flags, not independent proof of OdiBet permission. This dashboard cannot enable monitoring. Keep the worker stopped until owner/platform authorization and an approved session are confirmed.</p>
+      </Card>
+
       <Card title="Rain announcements">
         {rainEvents.length ? <ul className="divide-y divide-slate-700">{rainEvents.slice(0, 10).map((event) => <li key={String(event.id)} className="py-2">
           <div className="flex flex-wrap justify-between gap-2"><strong className="text-sm">Rain · {text(event.promotion_status)}</strong><span className="text-xs text-slate-400">{when(event.observed_at)}</span></div>
@@ -210,7 +227,7 @@ export default function OdiBetMonitorPanel() {
       </Card>
 
       <Card title="System health and recent errors" className="lg:col-span-2">
-        <p className="text-sm text-slate-300">Database status: {panelState === "ready" ? "Connected" : panelState.replaceAll("_", " ")}. Realtime: {realtime}. Cash balance is not read.</p>
+        <p className="text-sm text-slate-300">Supabase data queries: {panelState === "ready" ? "available" : panelState.replaceAll("_", " ")}. Realtime: {realtime}. Cash balance is not read.</p>
         {errors.length ? <ul className="mt-2 divide-y divide-slate-700">{errors.map((item) => <li key={String(item.id)} className="py-2 text-sm">{text(item.error_category)} · {text(item.error_code)} · {when(item.occurred_at)}{item.recovered_at ? ` · recovered ${when(item.recovered_at)}` : " · not marked recovered"}</li>)}</ul> : <Empty>No monitoring errors recorded.</Empty>}
       </Card>
     </div>
