@@ -125,12 +125,15 @@ class OdiBetWorker:
         self, worker_state: str, auth_state: str = "unknown", error_code: str | None = None,
         last_observed_at: str | None = None,
         reconnect_count: int = 0,
+        process_alive: bool = True,
+        browser_state: str | None = None,
     ) -> None:
         status = {
             "worker_state": worker_state,
             "auth_state": auth_state,
             "worker_id": self.settings.worker_id,
             "worker_started_at": self.started_at.isoformat() if self.started_at else None,
+            "worker_process_alive": process_alive,
             "last_error_code": error_code,
             "last_heartbeat": datetime.now(timezone.utc).isoformat(),
             "reconnect_count": reconnect_count,
@@ -138,6 +141,8 @@ class OdiBetWorker:
         if last_observed_at:
             status["last_observed_at"] = last_observed_at
             status["last_successful_observation_at"] = last_observed_at
+        if browser_state is not None:
+            status["browser_state"] = browser_state
         await self._store("update_worker_status", self.settings.owner_id, status)
 
     async def _report_error(self, code: str, category: str) -> None:
@@ -202,16 +207,16 @@ class OdiBetWorker:
             channels = []
             gates_open = False
         if not gates_open:
-            await self._status("stopped", error_code="database_permission_gate_closed")
+            await self._status("stopped", error_code="database_permission_gate_closed", process_alive=False, browser_state="unknown")
             return
         self.notification_channels = frozenset(channels)
-        await self._status("starting")
+        await self._status("starting", browser_state="starting")
         acquired = await self._store(
             "try_acquire_worker_lease", self.settings.owner_id,
             self.settings.worker_id, self.settings.lease_seconds,
         )
         if not acquired:
-            await self._status("degraded", error_code="worker_lease_busy")
+            await self._status("degraded", error_code="worker_lease_busy", process_alive=False, browser_state="unknown")
             return
         await self._store(
             "record_audit_event", self.settings.owner_id, "lease_acquired",
@@ -223,10 +228,25 @@ class OdiBetWorker:
         reconnects = 0
         backoff_seconds = 1.0
         last_observed_at: str | None = None
-        manual_intervention_required = False
+        terminal_state: str | None = None
+        terminal_error: str | None = None
         try:
             while not stop_event.is_set():
                 try:
+                    renewed = await self._store(
+                        "try_acquire_worker_lease", self.settings.owner_id,
+                        self.settings.worker_id, self.settings.lease_seconds,
+                    )
+                    if not renewed:
+                        terminal_state = "degraded"
+                        terminal_error = "worker_lease_lost"
+                        await self._report_error(terminal_error, "configuration")
+                        await self._store(
+                            "record_audit_event", self.settings.owner_id, "lease_lost",
+                            details={"error_code": terminal_error},
+                        )
+                        await self._status(terminal_state, error_code=terminal_error, last_observed_at=last_observed_at, browser_state="connected" if started else "disconnected")
+                        return
                     if not started:
                         await self.observer.start()
                         started = True
@@ -238,19 +258,13 @@ class OdiBetWorker:
                     observations = await self.observer.observe_once()
                     observed_at = datetime.now(timezone.utc).isoformat()
                     last_observed_at = observed_at
-                    await self._status("observing", auth_state="valid", last_observed_at=observed_at, reconnect_count=reconnects)
+                    await self._status("observing", auth_state="valid", last_observed_at=observed_at, reconnect_count=reconnects, browser_state="connected")
                     for item in observations:
                         await self._process_evidence(item)
                     if self.telegram is not None:
                         await deliver_telegram_batch(self.store, self.settings.worker_id, self.telegram)
-                    renewed = await self._store(
-                        "try_acquire_worker_lease", self.settings.owner_id,
-                        self.settings.worker_id, self.settings.lease_seconds,
-                    )
-                    if not renewed:
-                        await self._report_error("worker_lease_lost", "configuration")
-                        await self._status("degraded", error_code="worker_lease_lost", last_observed_at=last_observed_at)
-                        return
+                    terminal_state = None
+                    terminal_error = None
                     reconnects = 0
                     backoff_seconds = 1.0
                     if await self._wait_or_stop(stop_event, self.settings.poll_seconds):
@@ -258,9 +272,10 @@ class OdiBetWorker:
                 except ManualInterventionRequired as exc:
                     code = exc.code if exc.code in {"reauth_required", "access_challenge", "unexpected_host"} else "manual_intervention_required"
                     auth_state = "blocked" if code in {"access_challenge", "unexpected_host"} else "reauth_required"
-                    manual_intervention_required = True
+                    terminal_state = "reauth_required"
+                    terminal_error = code
                     await self._report_error(code, "authentication")
-                    await self._status("reauth_required", auth_state=auth_state, error_code=code, last_observed_at=last_observed_at)
+                    await self._status(terminal_state, auth_state=auth_state, error_code=terminal_error, last_observed_at=last_observed_at, browser_state="blocked" if auth_state == "blocked" else "disconnected")
                     await self._store(
                         "record_audit_event", self.settings.owner_id, "reauth_required",
                         details={"error_code": code},
@@ -268,21 +283,28 @@ class OdiBetWorker:
                     return
                 except BrowserSessionDisconnected:
                     reconnects += 1
-                    await self._report_error("browser_disconnected", "browser")
-                    await self._status("degraded", auth_state=auth_state, error_code="browser_disconnected", last_observed_at=last_observed_at, reconnect_count=reconnects)
+                    terminal_state = "degraded"
+                    terminal_error = "browser_disconnected"
+                    await self._report_error(terminal_error, "browser")
+                    await self._status(terminal_state, auth_state=auth_state, error_code=terminal_error, last_observed_at=last_observed_at, reconnect_count=reconnects, browser_state="disconnected")
                     try:
                         await self.observer.close()
                     except Exception:
                         pass
                     started = False
                     if reconnects > self.settings.max_reconnects:
+                        terminal_error = "browser_reconnect_limit"
+                        await self._report_error(terminal_error, "browser")
+                        await self._status(terminal_state, auth_state=auth_state, error_code=terminal_error, last_observed_at=last_observed_at, reconnect_count=reconnects, browser_state="disconnected")
                         return
                     if await self._wait_or_stop(stop_event, min(60.0, backoff_seconds)):
                         break
                     backoff_seconds = min(60.0, backoff_seconds * 2)
                 except Exception:
-                    await self._report_error("worker_cycle_failed", "unknown")
-                    await self._status("degraded", auth_state=auth_state, error_code="worker_cycle_failed", last_observed_at=last_observed_at, reconnect_count=reconnects)
+                    terminal_state = "degraded"
+                    terminal_error = "worker_cycle_failed"
+                    await self._report_error(terminal_error, "unknown")
+                    await self._status(terminal_state, auth_state=auth_state, error_code=terminal_error, last_observed_at=last_observed_at, reconnect_count=reconnects, browser_state="connected" if started else "disconnected")
                     if await self._wait_or_stop(stop_event, min(60.0, backoff_seconds)):
                         break
                     backoff_seconds = min(60.0, backoff_seconds * 2)
@@ -296,7 +318,12 @@ class OdiBetWorker:
                 await self._store(
                     "record_audit_event", self.settings.owner_id, "monitor_stopped", details={},
                 )
-                if not manual_intervention_required:
-                    await self._status("stopped", auth_state=auth_state, last_observed_at=last_observed_at)
+                final_state = terminal_state or "stopped"
+                final_browser_state = "blocked" if auth_state == "blocked" else "disconnected"
+                await self._status(
+                    final_state, auth_state=auth_state, error_code=terminal_error,
+                    last_observed_at=last_observed_at, reconnect_count=reconnects,
+                    process_alive=False, browser_state=final_browser_state,
+                )
             except Exception:
                 pass

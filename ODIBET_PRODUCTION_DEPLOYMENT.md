@@ -1,12 +1,12 @@
 # OdiBet monitoring deployment guide
 
-**Deployment state: NOT DEPLOYED.** This document is a gated procedure, not evidence of a production rollout. No live OdiBet login, production migration, provider configuration, or worker deployment was performed.
+**Partial rollout verified; monitoring is not operational yet.** The dashboard code from PR #14 is in a Vercel production deployment reported `READY` / `PROMOTED` at merge commit `62ddf274`. Both additive OdiBet migrations were applied to the existing Supabase BOT project and schema/RLS/RPC grants were inspected. No persistent worker, cloud profile, Telegram configuration, or live OdiBet observation is deployed. The application remains permission-gated and has no live event data.
 
 ## Architecture
 
 - The current Next.js dashboard reads owner-scoped, sanitized rows through the existing Supabase browser client and RLS. Supabase Realtime updates the OdiBet panel, with a 30-second fallback poll.
 - A separate persistent container runs Playwright and the observation worker. Do not host this long-running browser in Vercel serverless functions.
-- Supabase service-role credentials and Telegram credentials are worker-only secret-manager values. They must never enter browser bundles, YAML literals, logs, or source control.
+- Supabase service-role credentials and Telegram credentials are worker-only secret-manager values. They must never enter browser bundles, YAML literals, logs, or source control. No such worker secrets were created or changed for this rollout.
 - The observer only collects allowlisted, visible UI text and recognized visible states. It does not automate sign-in, make claims, perform bets, or read cash balances.
 
 ## Before any deployment
@@ -18,12 +18,12 @@
 - Do not share credentials or session material. Do not bypass MFA/CAPTCHA/anti-bot checks. Stop if an operator restriction, challenge, or unexpected host is encountered.
 - Set the exact approved host and path only after supervised discovery. The browser profile must be provisioned in the cloud through a separately authorized secure process; do not copy local cookies or assume a local profile transfers.
 
-### 2. Validate database changes
+### 2. Database rollout and validation
 
-- Review both migration files against the target database schema and run the included SQL tests/parser or a non-production migration rehearsal.
-- Apply the base migration `20261211131500_odibet_readonly_monitoring.sql` before `20261211150000_odibet_worker_runtime.sql`.
-- Validate RLS isolation using two test owners, service-role write scope, lease concurrency, notification retries/dead letters, and Realtime publication.
-- Capture migration results and rollback/backup plan. Production migration needs explicit approval; no migration in this change has been applied.
+- Production migrations are already recorded in the BOT project's migration history: Supabase versions `20261212063233` (base) and `20261212063256` (runtime). The matching repository files use those version prefixes.
+- Before any further schema release, rehearse on non-production where available; this first rollout was additive and run after inspecting `profiles(id uuid)`, existing migration history, RLS conventions, and the Realtime publication. There was no non-production project/branch available for a rehearsal.
+- Post-apply inspection confirmed all nine `odibet_%` tables have RLS enabled, owner-read policies use `owner_id = auth.uid()`, the worker lease table exposes no authenticated policy, service-role-only RPC grants are in place, and seven tables are members of `supabase_realtime`.
+- Live RLS cross-user tests and Realtime event delivery have not been run. Supabase reported Realtime `ACTIVE_HEALTHY` but details also showed `db_connected=false` and `replication_connected=false`; preserve the dashboard's polling fallback and investigate before relying on push delivery.
 
 ### 3. Validate code
 
@@ -45,15 +45,14 @@ Run Windows `setup.cmd` and `setup.ps1` on supported Windows versions. The worke
 5. Test lock contention, startup/shutdown, manual reauth, host mismatch, outbox retry/dead-letter, dashboard RLS, Realtime and fallback polling.
 6. Verify that logs and dashboard do not contain credentials, browser cookies, raw page content, or cash balances.
 
-### 5. Production release (approval required)
+### 5. Remaining production release gates
 
-- Obtain separate approval for production database migrations and application release.
-- Apply additive migrations in the correct order during an approved window.
-- Release dashboard through the established CI/CD workflow; this branch is not production code until released.
-- Deploy the dedicated persistent worker with the profile volume and secrets. Start with gates disabled and confirm the deployed service and environment.
-- Only with explicit owner authorization set `ODIBET_MONITOR_ENABLED=true`, `ODIBET_OBSERVATION_AUTHORIZED=true`, and `ODIBET_CLOUD_SESSION_AUTHORIZED=true`; restart once.
-- Monitor status for at least one agreed observation interval, verify worker heartbeat and last successful observation, inspect only sanitized events, and test delivery on an approved private destination.
-- Record provider deployment IDs, image commit, migration identifiers, worker health, notification status, and approval references in the operational record. Do not claim success without these artifacts.
+- The merged dashboard release and database schema rollout are complete as noted above; no deployment was made to a worker host.
+- Select an authorized persistent worker provider and provision a protected durable volume. The current session has no Render/Railway management connector, so it could not create or verify a worker service.
+- Before enabling observation, obtain explicit owner/platform permission, perform supervised discovery, and establish a cloud browser session using a provider-approved sign-in path. Do not copy local Chrome cookies or profile files.
+- Deploy `backend/worker.Dockerfile` with `deploy/odibet-worker.render.yaml` only after reviewing the provider plan and session access method. Keep flags and Supabase configuration row false until approvals are verified.
+- If Telegram is wanted, configure values privately in the worker secret manager and test to an approved private destination. No Telegram secret or message exists today.
+- After activation, verify actual worker heartbeat, last successful observation, manual-auth stops, sanitized events, Realtime/polling behavior, and provider delivery status. Do not claim live integration before genuine observed events and an actual delivered test notification.
 
 ## Provider-specific notes
 
@@ -69,15 +68,17 @@ The dashboard may be released using the application's existing Vercel pipeline a
 
 - [ ] Written owner and platform authorization recorded.
 - [ ] Supervised live UI discovery reviewed; host/path verified, no invented selector.
-- [ ] Both migrations validated and approved; base precedes runtime migration.
-- [ ] RLS checked for owner isolation and service-role isolation.
-- [ ] Dashboard build/lint and full backend tests pass on final commit.
+- [x] Additive base and runtime migrations applied to Supabase BOT in the correct order; migration history confirms both versions.
+- [x] Supabase table/RLS/RPC grants/publication metadata inspected after application.
+- [x] Production Vercel deployment metadata reports `READY` / `PROMOTED` for merge commit `62ddf274`.
+- [x] Local frontend build/lint and backend tests pass on the implementation worktree (see status report for exact counts).
+- [ ] Live authenticated dashboard data and Realtime push verified end-to-end; database tables currently contain no OdiBet events, and Supabase health detail flags replication disconnected.
 - [ ] Windows setup scripts validated on Windows.
-- [ ] Persistent profile volume/session provisioning authorized and validated.
-- [ ] Worker lease, reauth stop, health/recovery and shutdown tests pass.
+- [ ] Owner/platform observation authorization and supervised live UI discovery complete.
+- [ ] Persistent profile/session access authorized and provisioned through an approved cloud process.
+- [ ] Persistent worker service deployed and actual heartbeat/recovery verified.
 - [ ] Telegram private-destination test succeeds, if enabled.
-- [ ] Production dashboard and worker deployment IDs and actual status recorded.
-- [ ] Claims remain disabled; real-money betting remains disabled.
-- [ ] Account credit claims only from authoritative ledger evidence.
+- [x] Claims remain disabled; real-money betting remains disabled.
+- [x] Account credit is not inferred from announcements; only authoritative evidence is eligible for verification.
 
-At the time of writing, none of the external/live verification boxes is asserted complete. See `ODIBET_IMPLEMENTATION_STATUS.md` and `ODIBET_OPERATIONS_RUNBOOK.md`.
+See `ODIBET_IMPLEMENTATION_STATUS.md` and `ODIBET_OPERATIONS_RUNBOOK.md` for current state and owner actions.

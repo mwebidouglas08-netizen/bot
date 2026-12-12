@@ -86,7 +86,8 @@ class SupabaseOdiBetStore:
         details = [
             f"Type: {event.promotion_type.value}",
             f"Detected: {event.observed_at.isoformat()}",
-            f"Visible status: {event.status.value}",
+            f"Availability: {event.status.value}",
+            f"Event ID: {event.event_id}",
         ]
         if event.amount_display:
             details.append(f"Visible amount: {event.amount_display}")
@@ -209,9 +210,10 @@ class SupabaseOdiBetStore:
 
     def update_worker_status(self, owner_id: str, status: dict[str, Any]) -> dict[str, Any] | None:
         allowed = {
-            "worker_state", "auth_state", "worker_id", "last_heartbeat",
-            "last_observed_at", "last_successful_observation_at", "worker_started_at",
-            "reconnect_count", "last_error_code",
+            "worker_state", "auth_state", "browser_state", "worker_process_alive",
+            "worker_id", "last_heartbeat", "last_observed_at",
+            "last_successful_observation_at", "worker_started_at", "reconnect_count",
+            "last_error_code",
         }
         if set(status) - allowed:
             raise ValueError("worker status contains unsupported or sensitive fields")
@@ -223,6 +225,12 @@ class SupabaseOdiBetStore:
             "unknown", "valid", "expired", "reauth_required", "blocked"
         }:
             raise ValueError("unsupported auth_state")
+        if status.get("browser_state", "unknown") not in {
+            "unknown", "starting", "connected", "disconnected", "blocked"
+        }:
+            raise ValueError("unsupported browser_state")
+        if "worker_process_alive" in status and not isinstance(status["worker_process_alive"], bool):
+            raise ValueError("worker_process_alive must be boolean")
         row = {"owner_id": self._owner(owner_id), **status}
         if row.get("worker_id"):
             row["worker_id"] = str(UUID(str(row["worker_id"])))

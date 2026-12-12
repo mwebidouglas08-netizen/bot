@@ -74,6 +74,9 @@ alter table public.odibet_notifications
 alter table public.odibet_notifications
   add constraint odibet_notifications_channel_check check (channel in ('dashboard','telegram'));
 alter table public.odibet_worker_status
+  add column if not exists browser_state text not null default 'unknown'
+    check (browser_state in ('unknown','starting','connected','disconnected','blocked')),
+  add column if not exists worker_process_alive boolean not null default false,
   add column if not exists worker_started_at timestamptz,
   add column if not exists last_successful_observation_at timestamptz,
   add column if not exists reconnect_count integer not null default 0 check (reconnect_count >= 0);

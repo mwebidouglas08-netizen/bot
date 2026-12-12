@@ -60,7 +60,7 @@ export default function OdiBetMonitorPanel() {
       if (!ownerId) return;
       const [workerResult, eventResult, notificationResult, creditResult, errorResult] = await Promise.all([
         client.from("odibet_worker_status")
-          .select("worker_state,auth_state,worker_id,last_heartbeat,last_observed_at,last_successful_observation_at,worker_started_at,reconnect_count,last_error_code")
+          .select("worker_state,auth_state,browser_state,worker_process_alive,worker_id,last_heartbeat,last_observed_at,last_successful_observation_at,worker_started_at,reconnect_count,last_error_code")
           .eq("owner_id", ownerId).maybeSingle(),
         client.from("odibet_promotion_events")
           .select("id,event_id,promotion_type,promotion_status,confidence,identity_quality,display_text,amount_display,observed_at,visible_timestamp,expires_at,source_kind")
@@ -139,7 +139,8 @@ export default function OdiBetMonitorPanel() {
   ), [credits]);
   const uptimeSeconds = (() => {
     const started = typeof worker?.worker_started_at === "string" ? new Date(worker.worker_started_at).getTime() : NaN;
-    return Number.isFinite(started) ? Math.max(0, Math.floor((now - started) / 1000)) : null;
+    return worker?.worker_process_alive === true && Number.isFinite(started)
+      ? Math.max(0, Math.floor((now - started) / 1000)) : null;
   })();
   const workerState = text(worker?.worker_state, "not configured");
   const authState = text(worker?.auth_state, "unknown");
@@ -165,7 +166,7 @@ export default function OdiBetMonitorPanel() {
         <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
           <div><dt className="text-slate-400">Worker</dt><dd><Status value={workerState} /></dd></div>
           <div><dt className="text-slate-400">Authentication</dt><dd><Status value={authState} /></dd></div>
-          <div><dt className="text-slate-400">Browser connection</dt><dd>{workerState === "observing" ? "Connected" : "Not connected"}</dd></div>
+          <div><dt className="text-slate-400">Browser connection</dt><dd><Status value={text(worker?.browser_state, "unknown")} /></dd></div>
           <div><dt className="text-slate-400">Last heartbeat</dt><dd>{when(worker?.last_heartbeat)}</dd></div>
           <div><dt className="text-slate-400">Last successful observation</dt><dd>{when(worker?.last_successful_observation_at)}</dd></div>
           <div><dt className="text-slate-400">Uptime (current worker process)</dt><dd>{uptimeSeconds === null ? "Unavailable" : `${Math.floor(uptimeSeconds / 3600)}h ${Math.floor((uptimeSeconds % 3600) / 60)}m`}</dd></div>
