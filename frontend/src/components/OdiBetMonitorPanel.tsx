@@ -114,7 +114,6 @@ export default function OdiBetMonitorPanel() {
         await refresh();
         if (!active) return;
         channel = client.channel(`odibet-monitor-${ownerId}`)
-          .on("postgres_changes", { event: "*", schema: "public", table: "odibet_monitor_configurations", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
           .on("postgres_changes", { event: "*", schema: "public", table: "odibet_promotion_events", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
           .on("postgres_changes", { event: "*", schema: "public", table: "odibet_notifications", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
           .on("postgres_changes", { event: "*", schema: "public", table: "odibet_credit_verifications", filter: `owner_id=eq.${ownerId}` }, () => void refresh())
